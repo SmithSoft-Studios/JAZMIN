@@ -785,6 +785,30 @@ pub unsafe extern "C" fn jazmin_get_row(
     }
 }
 
+/// A window of up to count rows beginning at the row number start (from 0), as a whole Arrow IPC stream: the
+/// generalization of jazmin_get_row, for reading a page of rows by its position. jazmin_get_rows(start, 1) is
+/// byte-for-byte jazmin_get_row(start). A start at or past the table's row count gives a valid empty stream (the
+/// schema, no rows); count is clamped to the rows from start to the end, so it never fails on an overrun, and
+/// count 0 gives an empty stream. A deleted row in the window is left out. table may be NULL for the first.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_get_rows(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    start: u64,
+    count: u64,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let table = open(reader)?.table(text_or_none("table", table)?)?;
+            give(buffer(table.arrow_rows(start, count)?));
+            Ok(())
+        })
+    }
+}
+
 /// Runs an export shape over a table's rows, and gives its JSON or XML as text. table may be NULL for the first.
 /// shape_json is the shape, an object; or the name of a saved shape as a JSON string ("\"invoice\""), which reads the
 /// table it was saved for: table is then NULL.

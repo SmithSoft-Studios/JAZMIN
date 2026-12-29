@@ -121,6 +121,18 @@ static void rows(void) {
     }
     CHECK(GOOD(jazmin_get_row(reader, NULL, 3, &buffer, &error)) && buffer.len > 0);
     jazmin_buffer_free(&buffer);
+    /* A window of rows by its position: several rows, a window of one equals get_row, and an empty window past the end. */
+    CHECK(GOOD(jazmin_get_rows(reader, NULL, 10, 5, &buffer, &error)) && buffer.len % 8 == 0 && buffer.data[0] == 0xff);
+    jazmin_buffer_free(&buffer);
+    jazmin_buffer one, row;
+    if (GOOD(jazmin_get_rows(reader, NULL, 7, 1, &one, &error)) && GOOD(jazmin_get_row(reader, NULL, 7, &row, &error))) {
+        CHECK(one.len == row.len && memcmp(one.data, row.data, one.len) == 0);
+    }
+    jazmin_buffer_free(&one);
+    jazmin_buffer_free(&row);
+    /* Past the end: a valid empty stream (the schema and the end), not an error. */
+    CHECK(GOOD(jazmin_get_rows(reader, NULL, 500, 5, &buffer, &error)) && buffer.len > 0);
+    jazmin_buffer_free(&buffer);
     CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", NULL, &buffer, &error)) && holds(&buffer, "[{\"id\":"));
     CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", "{\"format\": \"xml\", \"root\": \"people\"}", &buffer, &error)) &&
           holds(&buffer, "</people>"));

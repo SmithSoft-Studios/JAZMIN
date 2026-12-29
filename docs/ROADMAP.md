@@ -113,10 +113,13 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    (on `OpenOptions`, the write/compact/apply/rotate/publisher options, `Grant` and `LockSpec`; `JazminReader.unlock`
    stays `String`-only, a `char[]` overload there would make the existing `unlock(id, null, null)` call ambiguous):
    encoded to UTF-8 without going through a `String` and zeroed in a `finally` once the native call returns. Additive
-   Java API only; no format or crypto change. **The random-access Arrow cursor is deferred:** Java already has single-row
-   random access (`getRow(table, row)`) and a forward Arrow stream (`query()`), so a genuine seekable/windowed Arrow
-   cursor needs a new C ABI function (a positioned batch read) — a separate C + Java task (see docs/TASKS.md), not built
-   speculatively here.
+   Java API only; no format or crypto change. **The random-access Arrow cursor's C ABI now exists:** Java already has
+   single-row random access (`getRow(table, row)`) and a forward Arrow stream (`query()`), and a genuine
+   seekable/windowed Arrow read needed a new C ABI function (a positioned batch read). That foundation is now built in
+   the core and C — `Table::arrow_rows(start, count)` / `jazmin_get_rows(reader, table, start, count, …)`, the
+   generalization of `arrow_row` / `jazmin_get_row` (see docs/design/arrow-window.md); IO only, no format change. The
+   Python, Java (J-12 seekable cursor) and .NET bindings build on it next (see docs/TASKS.md); the Arrow interop row
+   stays as it is until they do.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

@@ -7738,6 +7738,13 @@ while (jazmin_stream_next(stream, &piece, &error) == JAZMIN_OK && piece.len > 0)
 
 - Rows come as an Arrow stream, a piece at a time, so a large table does not have to fit in memory.
 - Queries, options and descriptions are JSON text. The filters are those of section 8.
+- **A window of rows by its position.** `jazmin_get_row(reader, table, row, &buffer, &error)` gives one row by its
+  number (from 0) as a whole Arrow IPC stream of one row; `jazmin_get_rows(reader, table, start, count, &buffer,
+  &error)` gives up to `count` rows beginning at row `start` the same way — a page for a virtualized data grid, read
+  by seeking to the chunks that hold the window, not from the first row. `jazmin_get_rows(start, 1)` is the same
+  bytes as `jazmin_get_row(start)`. A `start` at or past the row count gives a valid empty stream (the schema, no
+  rows); `count` is clamped to the rows that are there, so it never fails on an overrun, and `count` 0 gives an empty
+  stream. The core offers the same as `Table::arrow_rows(start, count)` (next to `arrow_row(row)`).
 - A masked column (section 15.7) comes as the file stores it: the columns with what it shows and what is not
   masked, and the column itself once `jazmin_unlock` has opened its lock. With `"masked": "merge"` in the query
   it is one column, as viewers show it: a row's value where it is not masked or the lock is open, else what its

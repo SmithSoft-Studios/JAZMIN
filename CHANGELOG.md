@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and C: a positioned-batch random-access Arrow read (`arrow_rows` / `jazmin_get_rows`).** The core
+  gains `Table::arrow_rows(start, count) -> Vec<u8>`, the generalization of `arrow_row(row)`: one Arrow IPC stream of
+  up to `count` rows beginning at the stored row index `start`, in stored order, read by seeking to the chunks that
+  hold the window (spec 6.3, 7.6.5) and decoding only those — not by reading from the first row. `arrow_rows(n, 1)`
+  is byte-for-byte `arrow_row(n)`. A `start` at or past the row count gives a valid empty stream (the schema, no
+  rows); `count` is clamped to the rows from `start` to the end, so it never fails on an overrun, and `count == 0`
+  gives an empty stream. The C ABI gains `jazmin_get_rows(reader, table, start, count, out, error)`, mirroring
+  `jazmin_get_row` (same ownership, error and `jazmin_buffer` conventions, panic-guarded); the header is regenerated.
+  This is the foundation for a virtualized/data-grid read in the Python, Java and .NET bindings (`get_rows(table,
+  start, count)`). IO only, no format change — the Arrow IPC bytes are external; the C ABI is additive (ABI version
+  unchanged), and `docs/design/arrow-window.md` records "No format change." The bindings follow (docs/TASKS.md).
 - **Rust core: transactions and a batched-append engine (several calls as one append).** The core gains
   `jazmin::begin_append(path, options) -> Transaction` (`insert`/`upsert`/`delete`/`commit`/`rollback`), which
   collects calls in memory and writes them as one append on `commit` — all of them or none, one pair of flushes to

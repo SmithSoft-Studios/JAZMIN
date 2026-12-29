@@ -186,6 +186,10 @@ viewer.
   file, as JSON, and its rows as an Arrow stream in a file; with a query as its third argument, such as
   `'{"masked": "merge"}'` for each masked column as one column. How to build it:
   [`rust/jazmin-c/README.md`](../rust/jazmin-c/README.md).
+- **C (a window of rows by position):** [`rust/jazmin-c/examples/window.c`](../rust/jazmin-c/examples/window.c): a page
+  of rows beginning at a given row, as one Arrow stream, with `jazmin_get_rows` (the generalization of
+  `jazmin_get_row`): what a virtualized data grid reads as it scrolls. A start past the end gives an empty stream and
+  an over-long count is clamped, never an error.
 - **C (writing a new file):** [`rust/jazmin-c/examples/write.c`](../rust/jazmin-c/examples/write.c): a JAZMIN file from
   the rows of an Arrow stream in a file, read a piece at a time; the columns are taken from the stream's schema.
 - **C (a file shared with an access key):** [`rust/jazmin-c/examples/share.c`](../rust/jazmin-c/examples/share.c):

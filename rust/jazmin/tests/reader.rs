@@ -2015,3 +2015,73 @@ fn an_arrow_stream_in_pieces() {
     }
     assert!(failed > 3, "{failed} streams failed");
 }
+
+/// A positioned window of rows (`arrow_rows`): the same bytes as the matching slice of a full read, byte-for-byte
+/// `arrow_row` at a window of one, and a window clamped to the rows that are there — never an error on an overrun.
+#[test]
+fn an_arrow_window_of_rows() {
+    for name in ["js-plain.jzm", "js-nested.jzm"] {
+        let table = Reader::open_path(fixture(name)).unwrap().table(None).unwrap();
+        let total = table.row_count();
+        // The whole table, and a slice of it by position, are both one record batch (far below ARROW_BATCH_ROWS),
+        // so a window reads byte-for-byte what a read with the same offset and limit gives.
+        let slice = |start: u64, count: u64| {
+            table
+                .arrow(&Query {
+                    offset: start,
+                    limit: Some(count),
+                    ..Query::default()
+                })
+                .unwrap()
+        };
+        // Windows at the start, across chunk boundaries (js-plain has 8 chunks of about 62 rows), and to the end.
+        for (start, count) in [(0, 1), (0, 10), (0, total), (3, 1), (55, 20), (60, 70), (total / 2, total), (total - 1, 1)] {
+            assert_eq!(
+                table.arrow_rows(start, count).unwrap(),
+                slice(start, count),
+                "{name}: window [{start}, +{count})"
+            );
+        }
+        // The generalization invariant: a window of one row is byte-for-byte the single-row read, at every row.
+        for row in [0, 1, 61, 62, 63, total / 3, total - 1] {
+            assert_eq!(table.arrow_rows(row, 1).unwrap(), table.arrow_row(row).unwrap(), "{name}: row {row}");
+        }
+        // The edges: count zero and a start at or past the end give a valid empty stream (schema, no rows, end);
+        // a count that overruns the end is clamped to the rows that are there, never an error.
+        let empty = slice(0, 0);
+        for (start, count) in [(0, 0), (total / 2, 0), (total, 5), (total, 0), (total + 100, 1), (1 << 40, 7)] {
+            assert_eq!(table.arrow_rows(start, count).unwrap(), empty, "{name}: empty window [{start}, +{count})");
+        }
+        assert_eq!(table.arrow_rows(total - 3, 1000).unwrap(), slice(total - 3, 1000), "{name}: overrun clamped");
+    }
+}
+
+/// A window reads only the chunks that hold it, by seeking to them, not every chunk from the first row.
+#[test]
+fn an_arrow_window_seeks_to_its_chunks() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let source = Counted {
+        bytes: bytes("js-plain.jzm"),
+        read: read.clone(),
+    };
+    let table = Reader::open(source).unwrap().table(None).unwrap();
+    // Warm the chunk directory, so the counts below are the chunk parts that each read decodes.
+    let _ = table.arrow_rows(0, 1).unwrap();
+    let cost = |call: &mut dyn FnMut()| {
+        let before = read.load(Relaxed);
+        call();
+        read.load(Relaxed) - before
+    };
+    // js-plain has 8 chunks of about 62 rows: ten rows of one chunk read far less than all 500 rows.
+    let window = cost(&mut || {
+        table.arrow_rows(300, 10).unwrap();
+    });
+    let whole = cost(&mut || {
+        table.arrow_rows(0, 500).unwrap();
+    });
+    assert!(
+        window * 2 < whole,
+        "a window of ten rows read {window} of {whole} bytes: not a seek to its chunk"
+    );
+}

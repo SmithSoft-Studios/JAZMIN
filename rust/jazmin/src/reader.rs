@@ -3220,6 +3220,86 @@ impl Table {
         Ok(out)
     }
 
+    /// A window of up to `count` rows beginning at the stored row index `start`, as a whole Arrow IPC stream: the
+    /// generalization of [`Table::arrow_row`], for a data grid or other consumer that reads a page of rows by its
+    /// position. Each row is every column in the table's order, as [`Table::get`] gives it, in the table's stored
+    /// order; a deleted row in the window is left out, as [`Table::get`] does not give it. The rows are read by
+    /// seeking to the chunks that hold the window (spec 6.3, 7.6.5) and decoding only those chunks, not by reading
+    /// from the first row.
+    ///
+    /// `arrow_rows(n, 1)` is byte-for-byte [`Table::arrow_row`]`(n)` for any row `n` it reads. A `start` at or past
+    /// the table's stored row count gives a valid empty stream (the schema, no rows); `count` is clamped to the rows
+    /// from `start` to the end, so it never fails on an overrun, and `count == 0` gives an empty stream. The stream
+    /// holds the window's rows in one record batch (the schema, the batch when the window is not empty, the end).
+    pub fn arrow_rows(&self, start: u64, count: u64) -> Result<Vec<u8>> {
+        let rows = self.window_rows(start, count)?;
+        let mut out = Vec::new();
+        crate::arrow::write_schema(&self.columns, &mut out)?;
+        if !rows.is_empty() {
+            crate::arrow::write_batch(&self.columns, &rows, &mut out)?;
+        }
+        crate::arrow::write_end(&mut out)?;
+        Ok(out)
+    }
+
+    /// The rows of a window `[start, start + count)` of stored row indices, each with every column in the table's
+    /// order as [`Table::get`] gives one, in stored order, deleted rows left out. Only the chunks that hold the
+    /// window are decoded: a seek, not a read from the first row. See [`Table::arrow_rows`] for the clamping.
+    fn window_rows(&self, start: u64, count: u64) -> Result<Vec<Vec<Value>>> {
+        let total = self.def().row_count;
+        if count == 0 || start >= total {
+            return Ok(Vec::new());
+        }
+        // The window's last stored index, one past the end, clamped to the rows that were written.
+        let end = start.saturating_add(count).min(total);
+        // The window's stored rows that are not deleted: a bounded list, as [`Table::get`]'s single row.
+        let ids: Vec<u64> = (start..end).filter(|id| self.deleted.binary_search(id).is_err()).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The owner's chunk map names the partitions of those rows, so only their chunk directories are read (spec
+        // 7.6.5); otherwise every directory, as [`Table::get`] does. Either way only the window's chunks are decoded.
+        let held = self.chunks_holding(&ids)?;
+        let chunks = match &held {
+            Some(chunks) => &**chunks,
+            None => self.chunks()?,
+        };
+        let all = vec![true; self.columns.len()];
+        let mut out: Vec<Vec<Value>> = Vec::with_capacity(ids.len());
+        // Chunks are in row order (spec 6.3): seek to the last chunk that starts at or before `start`, then walk
+        // forward while a chunk can still overlap the window.
+        let mut o = chunks.row_start.partition_point(|s| *s <= start).saturating_sub(1);
+        while o < chunks.row_start.len() {
+            let base = chunks.row_start[o];
+            if base >= end {
+                break;
+            }
+            let rows = chunks.row_count[o] as usize;
+            let chunk_end = base + rows as u64;
+            let (lo, hi) = (start.max(base), end.min(chunk_end));
+            if lo < hi {
+                let mut keep = vec![false; rows];
+                let mut kept: Vec<u64> = Vec::new();
+                for id in lo..hi {
+                    if self.deleted.binary_search(&id).is_err() {
+                        keep[(id - base) as usize] = true;
+                        kept.push(id);
+                    }
+                }
+                if !kept.is_empty() {
+                    let mut columns: Vec<Option<Vec<Value>>> = vec![None; self.columns.len()];
+                    self.decode_parts(&self.chunk_parts(chunks, o, &all)?, rows, chunks.ordinal[o], &all, Some(&keep), &mut columns)?;
+                    for id in kept {
+                        let r = (id - base) as usize;
+                        out.push(columns.iter().map(|values| values.as_ref().map_or(Value::Null, |v| v[r].clone())).collect());
+                    }
+                }
+            }
+            o += 1;
+        }
+        Ok(out)
+    }
+
     /// The rows a query selects as an Arrow IPC stream, in memory: see [`Table::write_arrow`].
     pub fn arrow(&self, query: &Query) -> Result<Vec<u8>> {
         let mut out = Vec::new();
