@@ -538,6 +538,58 @@ jobs:
           java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/Write.java
           java --enable-native-access=ALL-UNNAMED "-Djazmin.library=$GITHUB_WORKSPACE/rust/target/release/${{ matrix.library }}" -cp target/classes examples/KeyService.java
 
+  # The Go library (go/): a pure-Go binding that calls the C interface through purego (no cgo). The C library is built
+  # here with the function for the test certificates and named with JAZMIN_LIBRARY; the library's tests and the
+  # conformance suite's reading levels (go/conformance, its own module so Apache Arrow for Go, which decodes the rows,
+  # is not a dependency of the library) run through it, on the two most recent Go releases.
+  go:
+    name: Go library (${{ matrix.os }}, Go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        go: ['1.26', '1.27']
+        include:
+          - os: ubuntu-latest
+            library: libjazmin_c.so
+          - os: windows-latest
+            library: jazmin_c.dll
+          - os: macos-latest
+            library: libjazmin_c.dylib
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+      - name: The C library
+        working-directory: rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked --package jazmin-c --features test-roots
+      - name: Format and vet
+        working-directory: go
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then echo "gofmt would change:"; gofmt -l .; exit 1; fi
+          go vet ./...
+      - name: Tests
+        working-directory: go
+        env:
+          JAZMIN_LIBRARY: ${{ github.workspace }}/rust/target/release/${{ matrix.library }}
+        run: go test ./...
+      - name: The conformance suite
+        working-directory: go/conformance
+        env:
+          JAZMIN_LIBRARY: ${{ github.workspace }}/rust/target/release/${{ matrix.library }}
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then echo "gofmt would change:"; gofmt -l .; exit 1; fi
+          go vet ./...
+          go test ./...
+
   # The next .NET release, while it is a preview: the .NET 10 build runs on the newer runtime, so problems show up
   # before it ships. It does not block pull requests.
   next-dotnet:
