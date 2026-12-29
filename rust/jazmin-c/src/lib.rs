@@ -785,6 +785,32 @@ pub unsafe extern "C" fn jazmin_get_row(
     }
 }
 
+/// A window of up to count LIVE rows starting at the start-th live row (from 0), as a whole Arrow IPC stream: a
+/// convenience for reading a page of rows by its position, the same as jazmin_query with {"offset": start, "limit":
+/// count} and the same bytes. These are logical positions: deleted rows are not counted and not given, as a query's
+/// offset and limit are. This differs from jazmin_get_row, which takes a STORED row number and fails on a deleted
+/// row; the two are not interchangeable. A start at or past the live row count gives a valid empty stream (the
+/// schema, no rows); count is clamped to the live rows from start on, so it never fails on an overrun, and count 0
+/// gives an empty stream. table may be NULL for the first.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_get_rows(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    start: u64,
+    count: u64,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let table = open(reader)?.table(text_or_none("table", table)?)?;
+            give(buffer(table.arrow_rows(start, count)?));
+            Ok(())
+        })
+    }
+}
+
 /// Runs an export shape over a table's rows, and gives its JSON or XML as text. table may be NULL for the first.
 /// shape_json is the shape, an object; or the name of a saved shape as a JSON string ("\"invoice\""), which reads the
 /// table it was saved for: table is then NULL.

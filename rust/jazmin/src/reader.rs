@@ -3220,6 +3220,25 @@ impl Table {
         Ok(out)
     }
 
+    /// A window of up to `count` **live** rows starting at the `start`-th live row, as a whole Arrow IPC stream: a
+    /// convenience for a data grid or other consumer that reads a page of rows by its position, without building a
+    /// query. It is `self.arrow(&Query { offset: start, limit: Some(count), ..Default::default() })`, so it reads the
+    /// same rows, in the same row order and with the same column semantics, and gives the same bytes; like any query
+    /// an unfiltered read seeks past whole chunks to reach the offset (it does not read from the first row).
+    ///
+    /// These are *logical* (live-row) positions: deleted rows are not counted and not given, as a query's `offset`
+    /// and `limit` are. This differs from [`Table::arrow_row`], which takes a *stored* row number and fails on a
+    /// deleted row; the two are not interchangeable. A `start` at or past the live row count gives a valid empty
+    /// stream (the schema, no rows); `count` is clamped to the live rows from `start` on, so it never fails on an
+    /// overrun, and `count == 0` gives an empty stream.
+    pub fn arrow_rows(&self, start: u64, count: u64) -> Result<Vec<u8>> {
+        self.arrow(&Query {
+            offset: start,
+            limit: Some(count),
+            ..Query::default()
+        })
+    }
+
     /// The rows a query selects as an Arrow IPC stream, in memory: see [`Table::write_arrow`].
     pub fn arrow(&self, query: &Query) -> Result<Vec<u8>> {
         let mut out = Vec::new();

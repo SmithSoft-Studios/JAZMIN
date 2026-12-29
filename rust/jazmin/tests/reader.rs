@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use jazmin::{AccessState, CheckedBy, Error, Json, OpenOptions, Query, Reader, ShapeOptions, Value};
+use jazmin::{append, AccessState, Append, CheckedBy, Error, Json, OpenOptions, Query, Reader, ShapeOptions, Value};
 
 fn fixture(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/fixtures").join(name)
@@ -2014,4 +2014,82 @@ fn an_arrow_stream_in_pieces() {
         }
     }
     assert!(failed > 3, "{failed} streams failed");
+}
+
+/// A positioned window of live rows (`arrow_rows`): a convenience that is byte-for-byte a read with the same
+/// `offset` and `limit`, and a window clamped to the live rows that are there — never an error on an overrun.
+#[test]
+fn an_arrow_window_of_rows() {
+    for name in ["js-plain.jzm", "js-nested.jzm"] {
+        let table = Reader::open_path(fixture(name)).unwrap().table(None).unwrap();
+        let total = table.row_count();
+        // `arrow_rows(start, count)` is `arrow(Query { offset: start, limit: Some(count) })`, the same bytes.
+        let slice = |start: u64, count: u64| {
+            table
+                .arrow(&Query {
+                    offset: start,
+                    limit: Some(count),
+                    ..Query::default()
+                })
+                .unwrap()
+        };
+        // Windows at the start, across chunk boundaries (js-plain has 8 chunks of about 62 rows), and to the end.
+        for (start, count) in [(0, 1), (0, 10), (0, total), (3, 1), (55, 20), (60, 70), (total / 2, total), (total - 1, 1)] {
+            assert_eq!(
+                table.arrow_rows(start, count).unwrap(),
+                slice(start, count),
+                "{name}: window [{start}, +{count})"
+            );
+        }
+        // The edges: count zero and a start at or past the end give a valid empty stream (schema, no rows, end);
+        // a count that overruns the end is clamped to the rows that are there, never an error.
+        let empty = slice(0, 0);
+        for (start, count) in [(0, 0), (total / 2, 0), (total, 5), (total, 0), (total + 100, 1), (1 << 40, 7)] {
+            assert_eq!(table.arrow_rows(start, count).unwrap(), empty, "{name}: empty window [{start}, +{count})");
+        }
+        assert_eq!(table.arrow_rows(total - 3, 1000).unwrap(), slice(total - 3, 1000), "{name}: overrun clamped");
+    }
+}
+
+/// A window is of LIVE rows: deleted rows are not counted and not given, as a query's `offset` and `limit` are, so
+/// `arrow_rows` stays byte-for-byte a read with the same offset and limit even once rows are deleted (the plain
+/// fixtures have no deleted rows). It is not the stored-index `arrow_row`, which would fail on a deleted row.
+#[test]
+fn an_arrow_window_of_live_rows_skips_deletions() {
+    let folder = std::env::temp_dir().join(format!("jazmin-arrow-window-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("deleted.jzm");
+    std::fs::copy(fixture("js-plain.jzm"), &path).unwrap();
+    // Delete rows scattered through the table (ids 10..60), so a window crosses live and deleted rows.
+    let done = append(
+        &path,
+        &Append {
+            delete: Json::parse(r#"{"id": {"gte": 10, "lt": 60}}"#),
+            ..Append::default()
+        },
+    )
+    .unwrap();
+    assert!(done.deleted > 0 && done.deleted_row_count > 0, "the append deleted rows");
+
+    let table = Reader::open_path(&path).unwrap().table(None).unwrap();
+    let live = table.row_count();
+    assert!(live < 500, "{live} live rows of a 500-row file: some are deleted");
+    let slice = |start: u64, count: u64| {
+        table
+            .arrow(&Query {
+                offset: start,
+                limit: Some(count),
+                ..Query::default()
+            })
+            .unwrap()
+    };
+    // Windows over the deleted region, straddling it, and to the end: each is the live-row window, byte-for-byte a
+    // read with the same offset and limit (a stored-index read would give other rows here, or fail on a deleted one).
+    for (start, count) in [(0, live), (0, 20), (5, 10), (live / 2, 30), (live - 1, 1), (live - 5, 1000)] {
+        assert_eq!(table.arrow_rows(start, count).unwrap(), slice(start, count), "live window [{start}, +{count})");
+    }
+    // The whole window is every live row: the full default read, deleted rows left out.
+    assert_eq!(table.arrow_rows(0, live).unwrap(), table.arrow(&Query::default()).unwrap(), "all live rows");
+
+    std::fs::remove_dir_all(&folder).unwrap();
 }

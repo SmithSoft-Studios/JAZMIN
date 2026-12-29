@@ -395,6 +395,22 @@ jazmin_status jazmin_get_row(const struct jazmin_reader *reader,
                              struct jazmin_error **error);
 
 /*
+ A window of up to count LIVE rows starting at the start-th live row (from 0), as a whole Arrow IPC stream: a
+ convenience for reading a page of rows by its position, the same as jazmin_query with {"offset": start, "limit":
+ count} and the same bytes. These are logical positions: deleted rows are not counted and not given, as a query's
+ offset and limit are. This differs from jazmin_get_row, which takes a STORED row number and fails on a deleted
+ row; the two are not interchangeable. A start at or past the live row count gives a valid empty stream (the
+ schema, no rows); count is clamped to the live rows from start on, so it never fails on an overrun, and count 0
+ gives an empty stream. table may be NULL for the first.
+ */
+jazmin_status jazmin_get_rows(const struct jazmin_reader *reader,
+                              const char *table,
+                              uint64_t start,
+                              uint64_t count,
+                              struct jazmin_buffer *out,
+                              struct jazmin_error **error);
+
+/*
  Runs an export shape over a table's rows, and gives its JSON or XML as text. table may be NULL for the first.
  shape_json is the shape, an object; or the name of a saved shape as a JSON string ("\"invoice\""), which reads the
  table it was saved for: table is then NULL.

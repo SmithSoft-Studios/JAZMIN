@@ -239,6 +239,7 @@ jobs:
           cc -std=c11 $flags tests/every_function.c -o "$RUNNER_TEMP/from-c" $link
           c++ -std=c++17 $flags -x c++ tests/every_function.c -o "$RUNNER_TEMP/from-cpp" $link
           cc -std=c11 $flags examples/read.c -o "$RUNNER_TEMP/read" $link
+          cc -std=c11 $flags examples/window.c -o "$RUNNER_TEMP/window" $link
           cc -std=c11 $flags examples/write.c -o "$RUNNER_TEMP/write" $link
           cc -std=c11 $flags examples/share.c -o "$RUNNER_TEMP/share" $link
           cc -std=c11 $flags examples/append.c -o "$RUNNER_TEMP/append" $link
@@ -317,6 +318,7 @@ jobs:
           cl %FLAGS% /std:c11 tests\every_function.c /Fe:from-c.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c++17 /TP tests\every_function.c /Fe:from-cpp.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\read.c /Fe:read.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
+          cl %FLAGS% /std:c11 examples\window.c /Fe:window.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\write.c /Fe:write.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\share.c /Fe:share.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1
           cl %FLAGS% /std:c11 examples\append.c /Fe:append.exe /link ..\target\release\jazmin_c.dll.lib || exit /b 1

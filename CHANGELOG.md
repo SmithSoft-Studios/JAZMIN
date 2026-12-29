@@ -7,6 +7,20 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Rust core and C: a positioned window of rows (`arrow_rows` / `jazmin_get_rows`), a convenience over query
+  offset/limit.** The core gains `Table::arrow_rows(start, count) -> Vec<u8>`: the `count` **live** rows beginning at
+  the `start`-th live row, as one Arrow IPC stream, for a virtualized/data-grid read of a page of rows by position.
+  It is exactly `arrow(Query { offset: start, limit: Some(count), .. })` — the same rows, order, column semantics and
+  bytes, no new read engine — so these are logical (live-row) positions: deleted rows are not counted and not given,
+  as a query's `offset` and `limit` are. A `start` at or past the live row count gives a valid empty stream (the
+  schema, no rows); `count` is clamped to the live rows from `start` on, so it never fails on an overrun, and
+  `count == 0` gives an empty stream. The C ABI gains `jazmin_get_rows(reader, table, start, count, out, error)`,
+  mirroring `jazmin_get_row` (same ownership, error and `jazmin_buffer` conventions, panic-guarded); the header is
+  regenerated. This is **not** a generalization of the stored-index `arrow_row` / `jazmin_get_row` — those take a
+  stored row number and fail on a deleted row, while `arrow_rows` / `jazmin_get_rows` are live-row and skip
+  deletions — the two are not interchangeable. The Python, Java and .NET bindings follow with `get_rows(table,
+  start, count)` (docs/TASKS.md). IO only, no format change — the Arrow IPC bytes are external; the C ABI is additive
+  (ABI version unchanged), and `docs/design/arrow-window.md` records "No format change."
 - **Rust core: transactions and a batched-append engine (several calls as one append).** The core gains
   `jazmin::begin_append(path, options) -> Transaction` (`insert`/`upsert`/`delete`/`commit`/`rollback`), which
   collects calls in memory and writes them as one append on `commit` — all of them or none, one pair of flushes to
