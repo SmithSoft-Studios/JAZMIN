@@ -34,7 +34,7 @@ class TransactionTest {
     }
 
     static byte[] arrow(Object... rows) throws IOException {
-        return ArrowData.stream(COLUMNS, List.of(rows));
+        return ArrowData.stream(COLUMNS, java.util.Arrays.asList(rows));
     }
 
     /** A plain file with three rows (id 1, 2, 3), the start every test appends to. */
