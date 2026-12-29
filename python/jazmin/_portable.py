@@ -18,7 +18,6 @@ import base64 as _base64
 import importlib.resources
 import os
 import re
-from pathlib import Path
 from typing import Optional, Union
 
 from ._core import JazminValidationError
@@ -37,7 +36,11 @@ def _viewer_asset(relative: str) -> str:
     index.html, resolved against the bundled `viewer/` directory (so `../browser/x.js` reaches the bundled `browser/`
     directory), mirroring js/src/portable.js `read`."""
     base = os.fspath(importlib.resources.files("jazmin") / "viewer")
-    return Path(os.path.normpath(os.path.join(base, relative))).read_text(encoding="utf-8")
+    path = os.path.normpath(os.path.join(base, relative))
+    # newline="" preserves the file's own CRLF/LF verbatim, exactly as node's fs.readFileSync(..., 'utf8') does, so the
+    # output matches the JavaScript library's byte-for-byte on every platform (text mode would translate CRLF to LF).
+    with open(path, "r", encoding="utf-8", newline="") as handle:
+        return handle.read()
 
 
 def _attribute(text: str) -> str:

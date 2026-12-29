@@ -490,5 +490,6 @@ with tempfile.TemporaryDirectory() as folder:
     print("   portable_script:", len(script), "chars; the browser reader's openScript() opens it (still encrypted)")
     page = jazmin.portable_html(statement, name="statement.jzm")  # the viewer's "Save as HTML", byte-for-byte portableHtml
     saved = Path(folder) / "statement.html"
-    saved.write_text(page, encoding="utf-8", newline="")
+    with open(saved, "w", encoding="utf-8", newline="") as handle:  # newline="" keeps the page's bytes as they are
+        handle.write(page)
     print("   portable_html:", len(page), "chars ->", saved.name, "- open it in a browser, offline, and enter the key")
