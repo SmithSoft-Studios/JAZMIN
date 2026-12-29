@@ -4774,12 +4774,15 @@ fn files_to_change(add: Option<&Bound<'_, PyAny>>, remove: Option<&Bound<'_, PyA
 /// unlock token. A grant that opens less than before, or with another token, is refused: the file keeps its secrets, so
 /// narrowing a grant, or revoking a key or a token, takes `update`.
 ///
+/// `now` sets the version's `modified` time (a `datetime` with a time zone), the moment grants are measured against
+/// for expiry, and makes the bytes reproducible; the current time when not given.
+///
 /// `progress` is called with a dict as the append writes, as `update`'s is: `stage` is `'write'` (rows written) or
 /// `'indexes'` (a table's indexes built), `done` how many so far, `total` the rows expected or None (an append does
 /// not know how many rows are to come). An error it raises stops the append, is raised in its place, and the file is
 /// left as it was. Ctrl+C stops it too.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, progress=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, now=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -4800,11 +4803,16 @@ fn append<'py>(
     add_files: Option<&Bound<'py, PyAny>>,
     remove_files: Option<&Bound<'py, PyAny>>,
     grants: Option<&Bound<'py, PyAny>>,
+    now: Option<&Bound<'py, PyAny>>,
     progress: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let path: PathBuf = file
         .extract()
         .map_err(|_| PyTypeError::new_err("append takes the path of a file (str or os.PathLike)"))?;
+    let now = match now.filter(|now| !now.is_none()) {
+        Some(now) => Some(moment_of(now, "now")?),
+        None => None,
+    };
     let codec = match codec {
         None => None,
         Some("deflate") => Some(Codec::Deflate),
@@ -4850,6 +4858,7 @@ fn append<'py>(
         level,
         chunk_rows,
         chunk_bytes,
+        now,
         ..core::Append::default()
     };
     // `progress` follows the append as it does an update; Ctrl+C between two chunks stops it, leaving the file as it was.
@@ -4889,6 +4898,298 @@ fn append<'py>(
     out.set_item("deleted_row_count", done.deleted_row_count)?;
     out.set_item("expired_grants_removed", done.expired_grants_removed)?;
     Ok(out)
+}
+
+/// A pending call in a transaction: one of insert, upsert or delete. The rows (a list) are held as given until
+/// `commit` turns them into values with the file's columns (not known until the file is opened); the delete filter
+/// is checked and converted when the call is made, as it needs no column.
+enum PendingCall {
+    Insert(Py<PyAny>),
+    Upsert(Py<PyAny>),
+    Delete(Json),
+}
+
+/// Refuses a row argument that is a single row, not a list of them (a dict, text or bytes), as the reference
+/// libraries do; the rows themselves are checked against the file's columns at commit.
+fn rows_arg(rows: &Bound<'_, PyAny>, what: &str) -> PyResult<()> {
+    if rows.is_instance_of::<PyDict>() || rows.is_instance_of::<PyString>() || rows.is_instance_of::<PyBytes>() {
+        return Err(PyTypeError::new_err(format!(
+            "{what} is a list of rows: dicts by the columns' names, or tuples"
+        )));
+    }
+    Ok(())
+}
+
+/// Where a transaction is in its life: open and taking calls, or ended (committed, failed or rolled back) and
+/// refusing more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TxState {
+    Open,
+    Committed,
+    Failed,
+    RolledBack,
+}
+
+impl TxState {
+    /// The message a further call gets once the transaction has ended; `None` while it is open.
+    fn ended(self) -> Option<&'static str> {
+        match self {
+            TxState::Open => None,
+            TxState::Committed => Some("This transaction is already committed: begin a new one"),
+            TxState::Failed => Some("This transaction failed to commit and has ended: begin a new one"),
+            TxState::RolledBack => Some("This transaction is already rolled back: begin a new one"),
+        }
+    }
+}
+
+/// A transaction's delete filter: a dict, as the format's filter (spec 9).
+fn delete_filter(filter: &Bound<'_, PyAny>) -> PyResult<Json> {
+    if !filter.is_instance_of::<PyDict>() {
+        return Err(PyTypeError::new_err("delete is a filter: a dict, for example {'id': 1}"));
+    }
+    filter_json(filter, 0)
+}
+
+/// Several calls written by `commit` as one append (spec 11.2): all of them or none, with one pair of flushes to
+/// disk. The calls are collected in memory and written in call order; each call's delete and upsert see the file as
+/// the earlier calls leave it, so the file ends as running the calls one at a time — each its own `append` — would.
+/// A call that would see a row an earlier call adds (a delete matching it, an upsert with its key, or rows sorting
+/// before it) is refused at commit, naming the two calls; nothing is written. No lock or file handle is held until
+/// commit. A committed, failed or rolled-back transaction refuses further calls: begin a new one. It is a context
+/// manager: a transaction still open when a `with` block ends is rolled back (commit is explicit). A committed batch
+/// is byte-for-byte the file one `append` with the merged rows writes — transactions are an API layer, not a new
+/// kind of file.
+#[pyclass(module = "jazmin")]
+struct Transaction {
+    path: PathBuf,
+    /// The per-append options (key, key_columns, table, metadata, codec, files, grants, now, ...), converted when
+    /// the transaction begins; its `insert`, `upsert` and `delete` stay empty — the rows come from `calls`.
+    options: core::Append,
+    calls: Vec<PendingCall>,
+    state: TxState,
+}
+
+#[pymethods]
+impl Transaction {
+    /// Adds a call that inserts rows (a list of dicts by the columns' names, or tuples), after the rows the earlier
+    /// calls add. The rows are checked against the file's columns at `commit`.
+    fn insert(&mut self, rows: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.taking()?;
+        rows_arg(rows, "insert")?;
+        self.calls.push(PendingCall::Insert(rows.clone().unbind()));
+        Ok(())
+    }
+
+    /// Adds a call that upserts rows by the transaction's `key_columns` (which must be given to `begin_append`):
+    /// rows that replace the rows with the same key, or are added when there are none.
+    fn upsert(&mut self, rows: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.taking()?;
+        if self.options.key_columns.is_empty() {
+            return Err(invalid("upsert needs key_columns, for example begin_append(path, key_columns=['id'])"));
+        }
+        rows_arg(rows, "upsert")?;
+        self.calls.push(PendingCall::Upsert(rows.clone().unbind()));
+        Ok(())
+    }
+
+    /// Adds a call that deletes the rows a filter (a dict) matches (spec 9).
+    fn delete(&mut self, filter: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.taking()?;
+        self.calls.push(PendingCall::Delete(delete_filter(filter)?));
+        Ok(())
+    }
+
+    /// Writes the collected calls as one append and returns its result, as `append` does (`row_count`, `inserted`,
+    /// `updated`, `deleted`, `append_count`, `deleted_row_count` and `expired_grants_removed`). If it fails — a bad
+    /// value, a clash, or the file locked by another writer — the file is left byte-for-byte as it was; either way
+    /// the transaction ends and refuses further calls.
+    fn commit<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        self.taking()?;
+        // Ended before the write: a commit that fails leaves a transaction that refuses further calls, as the core
+        // and the reference libraries do.
+        self.state = TxState::Failed;
+        let pending = std::mem::take(&mut self.calls);
+        // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
+        let opened = py
+            .detach(|| core::Appending::open(&self.path, self.options.key.as_deref(), self.options.password.as_deref()))
+            .map_err(raise)?;
+        let values = Values::new(py)?;
+        let grown = {
+            let chosen = opened.reader().table(self.options.table.as_deref()).map_err(raise)?;
+            // The rows have the fields the append gives the columns.
+            core::grown_columns(chosen.columns(), &self.options.columns).map_err(raise)?
+        };
+        let names: Vec<Py<PyString>> = grown.iter().map(|column| PyString::new(py, &column.name).unbind()).collect();
+        let mut calls = Vec::with_capacity(pending.len());
+        for call in &pending {
+            calls.push(match call {
+                PendingCall::Insert(rows) => core::AppendCall {
+                    insert: values.rows(py, &grown, &names, rows.bind(py), "insert")?,
+                    ..core::AppendCall::default()
+                },
+                PendingCall::Upsert(rows) => core::AppendCall {
+                    upsert: values.rows(py, &grown, &names, rows.bind(py), "upsert")?,
+                    ..core::AppendCall::default()
+                },
+                PendingCall::Delete(filter) => core::AppendCall {
+                    delete: Some(filter.clone()),
+                    ..core::AppendCall::default()
+                },
+            });
+        }
+        let given = std::mem::take(&mut self.options);
+        // One append of the whole batch, all of it or none; a clash aborts it and writes nothing (ClashMode::Throw).
+        let (done, _) = py.detach(|| opened.apply_calls(&given, &calls, core::ClashMode::Throw)).map_err(raise)?;
+        self.state = TxState::Committed;
+        let out = PyDict::new(py);
+        out.set_item("row_count", done.row_count)?;
+        out.set_item("inserted", done.inserted)?;
+        out.set_item("updated", done.updated)?;
+        out.set_item("deleted", done.deleted)?;
+        out.set_item("append_count", done.append_count)?;
+        out.set_item("deleted_row_count", done.deleted_row_count)?;
+        out.set_item("expired_grants_removed", done.expired_grants_removed)?;
+        Ok(out)
+    }
+
+    /// Discards the collected calls: nothing was written. The transaction ends.
+    fn rollback(&mut self) -> PyResult<()> {
+        self.taking()?;
+        self.state = TxState::RolledBack;
+        self.calls.clear();
+        Ok(())
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The end of a `with` block: a transaction still open is rolled back (commit is explicit), whether the block
+    /// ended cleanly or raised. A committed or rolled-back one is left as it is.
+    #[pyo3(signature = (_exc_type, _exc, _traceback))]
+    fn __exit__(&mut self, _exc_type: &Bound<'_, PyAny>, _exc: &Bound<'_, PyAny>, _traceback: &Bound<'_, PyAny>) -> PyResult<bool> {
+        if self.state == TxState::Open {
+            self.rollback()?;
+        }
+        Ok(false)
+    }
+
+    fn __repr__(&self) -> String {
+        let state = match self.state {
+            TxState::Open => "open",
+            TxState::Committed => "committed",
+            TxState::Failed => "failed",
+            TxState::RolledBack => "rolled back",
+        };
+        format!("<jazmin.Transaction {:?}, {} calls, {state}>", self.path, self.calls.len())
+    }
+}
+
+impl Transaction {
+    /// `Ok` while the transaction takes calls; otherwise the error a further call gets.
+    fn taking(&self) -> PyResult<()> {
+        match self.state.ended() {
+            None => Ok(()),
+            Some(why) => Err(invalid(why)),
+        }
+    }
+}
+
+/// Starts a transaction on the file at `file`: `insert(rows)`, `upsert(rows)` and `delete(filter)` collect calls in
+/// memory, `commit()` writes them as one append (returning its result, as `append` does) and `rollback()` discards
+/// them. Nothing is locked or opened until commit. It is a context manager: a transaction still open when a `with`
+/// block ends is rolled back — commit is explicit.
+///
+/// The options are `append`'s that apply to the whole append — `key_columns`, `table`, `metadata`, `key`,
+/// `password`, `codec`, `level`, `chunk_rows`, `chunk_bytes`, `columns`, `add_files`, `remove_files`, `grants` and
+/// `now` — without `insert`, `upsert` and `delete`: those are given through the transaction's calls, and are refused
+/// here. A committed batch is byte-for-byte the file one `append` with the merged rows writes.
+#[pyfunction]
+#[pyo3(signature = (file, *, key_columns=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, now=None, insert=None, upsert=None, delete=None))]
+#[allow(clippy::too_many_arguments)]
+fn begin_append(
+    file: &Bound<'_, PyAny>,
+    key_columns: Option<&Bound<'_, PyAny>>,
+    table: Option<String>,
+    metadata: Option<&Bound<'_, PyAny>>,
+    key: Option<String>,
+    password: Option<String>,
+    codec: Option<&str>,
+    level: Option<u8>,
+    chunk_rows: Option<usize>,
+    chunk_bytes: Option<usize>,
+    columns: Option<&Bound<'_, PyAny>>,
+    add_files: Option<&Bound<'_, PyAny>>,
+    remove_files: Option<&Bound<'_, PyAny>>,
+    grants: Option<&Bound<'_, PyAny>>,
+    now: Option<&Bound<'_, PyAny>>,
+    insert: Option<&Bound<'_, PyAny>>,
+    upsert: Option<&Bound<'_, PyAny>>,
+    delete: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Transaction> {
+    // The rows to change are given through the transaction's calls, not as options.
+    for (name, given) in [("insert", insert), ("upsert", upsert), ("delete", delete)] {
+        if given.is_some_and(|given| !given.is_none()) {
+            return Err(invalid(format!(
+                "begin_append: give rows to change through the transaction's {name}(), not as the '{name}' option"
+            )));
+        }
+    }
+    let path: PathBuf = file
+        .extract()
+        .map_err(|_| PyTypeError::new_err("begin_append takes the path of a file (str or os.PathLike)"))?;
+    let codec = match codec {
+        None => None,
+        Some("deflate") => Some(Codec::Deflate),
+        Some("none") => Some(Codec::None),
+        Some(other) => return Err(invalid(format!("'{other}' is not a codec this version writes: deflate or none"))),
+    };
+    let metadata = match metadata.filter(|metadata| !metadata.is_none()) {
+        Some(metadata) if metadata.is_instance_of::<PyDict>() => Some(json_of(metadata, 0).map_err(|why| invalid(format!("The metadata: {why}")))?),
+        Some(_) => return Err(PyTypeError::new_err("metadata is a dict of members, merged into the file's")),
+        None => None,
+    };
+    let columns = match columns.filter(|columns| !columns.is_none()) {
+        Some(columns) => columns_of(columns)?,
+        None => Default::default(),
+    };
+    if let Some(mask) = columns.1.first() {
+        return Err(invalid(format!("Column '{}': an append gives no column a mask", mask.column)));
+    }
+    let columns = columns.0;
+    let (add_files, remove_files) = files_to_change(add_files, remove_files)?;
+    let grants = grants.filter(|grants| !grants.is_none()).map_or_else(|| Ok(Vec::new()), grants_of)?;
+    let key_columns = match key_columns.filter(|key_columns| !key_columns.is_none()) {
+        Some(key_columns) => names_of(key_columns, &|| PyTypeError::new_err("key_columns is a list of column names"))?,
+        None => Vec::new(),
+    };
+    let now = match now.filter(|now| !now.is_none()) {
+        Some(now) => Some(moment_of(now, "now")?),
+        None => None,
+    };
+    let options = core::Append {
+        table,
+        key_columns,
+        columns,
+        add_files,
+        remove_files,
+        grants,
+        metadata,
+        key,
+        password,
+        codec,
+        level,
+        chunk_rows,
+        chunk_bytes,
+        now,
+        ..core::Append::default()
+    };
+    Ok(Transaction {
+        path,
+        options,
+        calls: Vec::new(),
+        state: TxState::Open,
+    })
 }
 
 /// The columns of the table a document's changes are to (its package's `edit`), when it has one.
@@ -5448,6 +5749,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Rows>()?;
     m.add_class::<FileBlocks>()?;
     m.add_class::<Writer>()?;
+    m.add_class::<Transaction>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(_csv_columns, m)?)?;
@@ -5465,6 +5767,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(list_file_unlock_tokens, m)?)?;
     m.add_function(wrap_pyfunction!(issue_file_unlock_token, m)?)?;
     m.add_function(wrap_pyfunction!(append, m)?)?;
+    m.add_function(wrap_pyfunction!(begin_append, m)?)?;
     m.add_function(wrap_pyfunction!(write_changes, m)?)?;
     m.add_function(wrap_pyfunction!(apply_changes, m)?)?;
     m.add_function(wrap_pyfunction!(update, m)?)?;
