@@ -121,6 +121,24 @@ static void rows(void) {
     }
     CHECK(GOOD(jazmin_get_row(reader, NULL, 3, &buffer, &error)) && buffer.len > 0);
     jazmin_buffer_free(&buffer);
+    /* A window of live rows by its position: a valid Arrow stream (messages of eight bytes beginning with 0xff),
+     * and the same bytes as a query with the same offset and limit (here no rows are deleted). */
+    CHECK(GOOD(jazmin_get_rows(reader, NULL, 10, 5, &buffer, &error)) && buffer.len % 8 == 0 && buffer.data[0] == 0xff);
+    if (GOOD(jazmin_query(reader, NULL, "{\"offset\": 10, \"limit\": 5}", &stream, &error))) {
+        size_t at = 0;
+        jazmin_buffer piece;
+        while (GOOD(jazmin_stream_next(stream, &piece, &error)) && piece.len > 0) {
+            CHECK(at + piece.len <= buffer.len && memcmp(buffer.data + at, piece.data, piece.len) == 0);
+            at += piece.len;
+            jazmin_buffer_free(&piece);
+        }
+        CHECK(at == buffer.len); /* the query stream's pieces joined are the window's bytes */
+        jazmin_stream_free(stream);
+    }
+    jazmin_buffer_free(&buffer);
+    /* Past the end: a valid empty stream (the schema and the end), not an error. */
+    CHECK(GOOD(jazmin_get_rows(reader, NULL, 500, 5, &buffer, &error)) && buffer.len > 0);
+    jazmin_buffer_free(&buffer);
     CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", NULL, &buffer, &error)) && holds(&buffer, "[{\"id\":"));
     CHECK(GOOD(jazmin_export(reader, NULL, "{\"$rows\": {\"id\": \"id\"}, \"$limit\": 2}", "{\"format\": \"xml\", \"root\": \"people\"}", &buffer, &error)) &&
           holds(&buffer, "</people>"));
