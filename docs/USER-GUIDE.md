@@ -3685,6 +3685,28 @@ tx.delete(Json::parse(r#"{"id": 2}"#).unwrap())?;
 let result = tx.commit()?; // one append, all or nothing; the append's result, as append() returns it
 ```
 
+In the **C interface** the transaction is `jazmin_begin_append` → an opaque `jazmin_transaction`. Each
+`jazmin_transaction_rows` (Arrow), `jazmin_transaction_csv`, `jazmin_transaction_json`, `jazmin_transaction_xml` (as
+`"insert"` or `"upsert"`) and `jazmin_transaction_delete` adds one ordered call, its row data whole in that one call;
+`jazmin_transaction_commit` writes them as one append (the JSON `jazmin_writer_finish` gives for an append),
+`jazmin_transaction_rollback` discards them, and `jazmin_transaction_free` frees the handle. No file is opened and no
+lock is taken until commit, which takes the lock and gives it back; a clash is refused there with `JAZMIN_VALIDATION`
+and the file is left as it was. `jazmin_begin_append` takes `jazmin_append`'s options (without the rows), so a batch
+is byte-for-byte a single `jazmin_append` of the merged rows.
+
+```c
+jazmin_transaction *tx = NULL;
+jazmin_buffer result;
+jazmin_error *error = NULL;
+/* jazmin_append's options, without the rows; nothing is locked until commit. */
+jazmin_begin_append("orders.jzm", key, NULL, NULL, "{\"keyColumns\": [\"id\"]}", &tx, &error);
+jazmin_transaction_rows(tx, NULL, "insert", arrow_bytes, arrow_len, &error); /* a whole Arrow stream */
+jazmin_transaction_delete(tx, NULL, "{\"id\": 2}", &error);
+jazmin_transaction_commit(tx, &result, &error); /* one append, all or nothing */
+jazmin_buffer_free(&result);
+jazmin_transaction_free(tx);
+```
+
 Under the transaction, the core exposes the batched engine itself — `Appending::apply_calls(&options, &[AppendCall],
 mode)` — for building a group writer on top: `ClashMode::Throw` is what a transaction uses (a clash aborts the batch);
 `ClashMode::Split` stops before a clashing call and returns how many calls were `taken`, so a writer can write the

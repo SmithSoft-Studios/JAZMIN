@@ -35,6 +35,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   JavaScript and .NET `now` option. Parity, not a format change: a committed batch is byte-for-byte the file one
   `append()` with the merged rows writes (held against a byte-equality test). The concurrent group writer is still to
   come (docs/TASKS.md H-119).
+- **C interface: transactions (several calls as one append).** The C ABI gains `jazmin_begin_append` → an opaque
+  `jazmin_transaction`, with `jazmin_transaction_rows` (Arrow), `jazmin_transaction_csv`, `jazmin_transaction_json`,
+  `jazmin_transaction_xml` (as `insert` or `upsert`) and `jazmin_transaction_delete` to collect ordered calls,
+  `jazmin_transaction_commit` to write them as one append (giving the same JSON `jazmin_writer_finish` gives for an
+  append), and `jazmin_transaction_rollback` / `jazmin_transaction_free`. Each row/delete call adds one ordered call
+  whose data is whole in that call; the rows are read at commit, so — unlike `jazmin_append` — no file is opened and
+  no lock is taken until `commit`, which takes the lock and gives it back. A clash is refused at commit with
+  `JAZMIN_VALIDATION`, leaving the file byte-for-byte as it was; a committed, failed or rolled-back handle refuses
+  further calls. `jazmin_append` and `jazmin_begin_append` also gain a `"now"` option (milliseconds since 1970),
+  matching the JavaScript and .NET `now`. Parity, not a format change: a committed batch is byte-for-byte a single
+  `jazmin_append` of the merged rows (held against a byte-equality test through the built library). The concurrent
+  group writer and the Java binding follow (docs/TASKS.md).
 - **Python package: a stored file's per-group actions and page in the public API (spec 6.8).** The Python binding
   now carries the format-1.7 per-file enrichment the JavaScript and .NET libraries already write and the Rust core
   round-trips. `jazmin.write(..., files=[...])`, `Writer.add_file` and `append(..., add_files=[...])` accept a file's

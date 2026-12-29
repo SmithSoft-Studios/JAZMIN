@@ -12,7 +12,7 @@ use crate::write::{Piece, RowsIn};
 use crate::{invalid, ProgressCb};
 
 const NAME: &str = "options_json";
-const KNOWN: [&str; 11] = [
+const KNOWN: [&str; 12] = [
     "table",
     "delete",
     "keyColumns",
@@ -24,6 +24,7 @@ const KNOWN: [&str; 11] = [
     "level",
     "chunkRows",
     "chunkBytes",
+    "now",
 ];
 
 /// An append that is being put together.
@@ -71,8 +72,9 @@ pub(crate) fn written(name: &str, member: &str, value: &Json, (codec, level, chu
     Ok(())
 }
 
-/// What the options ask for. The rows, and the files to store, come afterwards.
-fn options(text: Option<&str>, secrets: Secrets) -> Result<Append, Error> {
+/// What the options ask for. The rows, and the files to store, come afterwards. Shared with [`crate::transacting`],
+/// which takes the same options for a transaction (its rows come through the transaction's calls, not here).
+pub(crate) fn options(text: Option<&str>, secrets: Secrets) -> Result<Append, Error> {
     let mut out = Append::default();
     let Some(text) = text else {
         return Ok(out);
@@ -90,6 +92,13 @@ fn options(text: Option<&str>, secrets: Secrets) -> Result<Append, Error> {
                 _ => return Err(wrong(NAME, "metadata", "a JSON object")),
             },
             "removeFiles" => out.remove_files = shared::names("removeFiles", value, "stored paths")?,
+            "now" => {
+                let ms = match &value {
+                    Json::Number(text) => text.parse::<i64>().ok(),
+                    _ => None,
+                };
+                out.now = Some(ms.ok_or_else(|| wrong(NAME, "now", "a whole number of milliseconds since 1970"))?);
+            }
             "grants" => out.grants = shared::grants("grants", value, secrets)?,
             "columns" => {
                 let (columns, indexes, masks) = create::columns("columns", value)?;
