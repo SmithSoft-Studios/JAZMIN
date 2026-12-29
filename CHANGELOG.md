@@ -7,6 +7,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **.NET: a typed multi-table one-shot write (`JazminConvert.SerializeObjects` / `JazminSerializer.Serialize(stream |
+  path, tablesByName)`).** Writes several named tables to one file in a single call, the typed mirror of the existing
+  `SerializeObject` single-table write and of the other libraries' multi-table one-shot (Python `write(file,
+  rows={...})`, JavaScript `write(target, {table: rows})`). Each dictionary value is one table's rows, mapped exactly
+  as `SerializeObject` maps a single table: a typed `IEnumerable<TRow>` or a single object (via the same `TypeMap`,
+  honouring `[JazminProperty]`/`[JazminIndex]`/converters/naming), or untyped dictionary rows
+  (`IEnumerable<IDictionary<string, object?>>`, `JazminRow`, or a single dictionary as one row). The dictionary's
+  insertion order is the table order in the file; an empty typed collection still declares its table and columns (from
+  its element type). Keys, password, codec, metadata and the other file-wide settings apply to the whole file; a
+  file-wide `Indexes` entry applies to whichever tables have the named column. A thin wrapper over the low-level
+  multi-table `JazminWriter` (`JazminWriteOptions.Tables` + `StartTable`) — before this, writing several typed tables
+  meant hand-building row dictionaries. Ergonomics only — **no format or crypto change** (several named tables are the
+  existing format feature, spec 6.2 / `docs/design/several-tables.md`; keys and grants stay file-wide).
 - **Python package: a portable copy of a file (`jazmin.portable_html`), the viewer's "Save as HTML" as one offline
   page.** `portable_html(file, *, name=...)` returns the whole web viewer as one HTML file with the `.jzm` inside, as
   the viewer's "Save as HTML" and JavaScript's `portableHtml` make it: the viewer's styles and scripts go inline (the

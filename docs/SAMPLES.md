@@ -55,6 +55,7 @@ viewer.
 | Feature (USER-GUIDE) | JS | .NET | Demo |
 |---|---|---|---|
 | Several tables in one file (23) | 11 | 10 | `tables.html` |
+| Typed multi-table one-shot write (23.1) | 11 | 51 | |
 | Adding, renaming and removing tables (23.5) | 23 | 24 | |
 | Links between tables (23.6) | 24 | 25 | `tables.html` |
 | A key changed in every table (23.7) | 25 | 26 | |
