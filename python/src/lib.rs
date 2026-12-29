@@ -1287,6 +1287,19 @@ impl Reader {
         Ok(PyBytes::new(py, &stream))
     }
 
+    /// A positioned window of live rows as one Arrow IPC stream, in `bytes`: the `count` live rows that begin at the
+    /// `start`-th live row. A convenience for a data grid or table viewer that shows a page of rows and scrolls to
+    /// any position, matching the other bindings (`arrow_rows`/`GetRows`/`getRows`/`jazmin_get_rows`). It is exactly
+    /// `to_arrow_ipc(offset=start, limit=count)`: the same schema, rows, order and bytes. The positions are
+    /// *logical* (live rows), as a query's `offset` and `limit` are, so deleted rows are not counted and not given;
+    /// this is unlike `get`, which takes a *stored* row number. A `start` at or past the live row count gives a
+    /// valid empty stream, and `count` is clamped to the live rows from `start` on, so an overrun never errors.
+    #[pyo3(signature = (*, start, count))]
+    fn get_rows<'py>(&self, py: Python<'py>, start: i64, count: i64) -> PyResult<Bound<'py, PyBytes>> {
+        let stream = self.arrow_stream(py, None, None, start, Some(count), false, "raw", None)?;
+        Ok(PyBytes::new(py, &stream))
+    }
+
     /// The rows of a query as a pyarrow `Table`. Needs pyarrow: `pip install jazmin[arrow]`. `masked` and
     /// `reveal_masked` are `to_columns`'.
     #[pyo3(signature = (filter=None, *, select=None, offset=0, limit=None, reverse=false, masked="raw", reveal_masked=None))]

@@ -225,6 +225,13 @@ class Reader:
         masked: str = "raw",
         reveal_masked: Union[bool, Sequence[str], None] = None,
     ) -> bytes: ...
+    def get_rows(self, *, start: int, count: int) -> bytes:
+        """A positioned window of live rows as one Arrow IPC stream: the `count` live rows beginning at the
+        `start`-th live row. A convenience matching the other bindings (`arrow_rows`, `GetRows`, `getRows`,
+        `jazmin_get_rows`), exactly `to_arrow_ipc(offset=start, limit=count)`. The positions are logical (live
+        rows), as a query's `offset`/`limit` are, so deleted rows are skipped - unlike `get`, which takes a stored
+        row number. A `start` at or past the live row count gives an empty stream; `count` is clamped to the live
+        rows from `start` on, so an overrun never errors."""
     def to_arrow(
         self,
         filter: Optional[_Filter] = None,

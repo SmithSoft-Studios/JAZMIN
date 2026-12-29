@@ -7079,7 +7079,17 @@ frame = table.to_pandas()                                            # and from 
 
 stream = reader.to_arrow_ipc()               # the same as an Arrow IPC stream, in bytes: no other package needed
 polars.read_ipc_stream(stream)               # for polars, DuckDB, Arrow in another language, or a file
+
+page = reader.get_rows(start=1000, count=100)   # a live-row window as an Arrow IPC stream, for a data grid or viewer
 ```
+
+`get_rows(start=, count=)` is a convenience for the common page-by-position read: the `count` **live** rows beginning
+at the `start`-th live row, as one Arrow IPC stream. It is exactly `reader.to_arrow_ipc(offset=start, limit=count)` —
+the same bytes — and matches the other bindings (core `arrow_rows`, C `jazmin_get_rows`, .NET `GetRows`, Java
+`getRows`). The positions are logical, as a query's `offset` and `limit` are, so deleted rows are skipped and not
+counted (unlike `get`, which takes a stored row number). A `start` at or past the live row count gives a valid empty
+stream; `count` is clamped to the live rows from `start` on, so an overrun never fails, and `count=0` gives an empty
+stream.
 
 | JAZMIN | Arrow |
 |---|---|

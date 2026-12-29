@@ -118,9 +118,11 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    windowed read by position is now built in the core and C — `Table::arrow_rows(start, count)` /
    `jazmin_get_rows(reader, table, start, count, …)`, a thin convenience over a query with an `offset` and a `limit`
    (live-row positions, the same bytes; **not** a generalization of the stored-index `arrow_row` / `jazmin_get_row`,
-   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. The .NET binding has
-   added `GetRows(start, count)` and Java now has `getRows(table, start, count)` (J-12) over the C ABI; the Python
-   binding adds `get_rows(table, start, count)` next (see docs/TASKS.md).
+   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. Every binding now has
+   the convenience — core `Table::arrow_rows`, C `jazmin_get_rows`, .NET `GetRows(start, count)`, Java
+   `getRows(table, start, count)` (J-12) and Python `Reader.get_rows(start=, count=)` (bound to one table, so no table
+   argument) — all a thin convenience over a windowed query with the same live-row semantics; the Arrow interop row is
+   now ✅ across the board.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

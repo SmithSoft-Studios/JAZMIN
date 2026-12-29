@@ -56,7 +56,9 @@ package now reads and writes Apache Arrow IPC itself (`ToArrowIpc`, `GetRow`, `G
 Apache.Arrow object conversions (mirrors Python's `pyarrow` extra). `GetRows(start, count)` is a **live-row window** —
 a thin convenience over the windowed query (the same rows as `ToArrowIpc`/`find` with `Offset`/`Limit`, logical and so
 skipping deleted rows), while `GetRow(row)` stays the stored-index single-row primitive. A sibling core/C PR (#641)
-adds the same logical `get_rows` contract, and Java's J-12 cursor (`getRows`) now matches it.
+adds the same logical `get_rows` contract; Java's J-12 cursor (`getRows`) and Python's `Reader.get_rows(start=, count=)`
+(a thin convenience over `to_arrow_ipc(offset, limit)`, bound to one table so no table argument) now match it. Every
+surface has the live-row windowed convenience; the Arrow interop row is ✅ across the board.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
 
