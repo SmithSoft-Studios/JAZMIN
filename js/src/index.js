@@ -32,6 +32,7 @@ export { applyChanges, writeChanges } from './changes.js';
 export { SUBMISSION_FILE_TYPES, fileSubmission } from './submissions.js';
 export { accessKeyOf, inspect, issueFileUnlockToken, issueUnlockToken, listFileUnlockTokens, listUnlockTokens } from './online.js';
 export { inferSchema } from './schema.js';
+export { toCSharp, toTypeScript } from './codegen.js';
 export { compileShape, shapeSchema } from './shape.js';
 export { from, JazminQuery } from './query.js';
 export { TYPES } from './types.js';

@@ -1,0 +1,10 @@
+{
+  "about": "Code generated from a file's columns by `jazmin schema --as cs|ts` (J-8 Part 2, docs/design/schema-and-codegen.md section 3). The JavaScript library is the only generator; the goldens here are its exact output. js/test/codegen.test.js asserts the CLI prints each golden byte-for-byte; the .NET tests (dotnet/tests/Jazmin.Tests/CodegenTests.cs) compile the .cs goldens into the test assembly and read each fixture through Query<T>, and the .ts goldens are type-checked by `npm run typecheck` (spec/conformance/codegen/tsconfig.json) with assignable.ts proving a find()-shaped object fits the interface. C# goldens get a per-fixture namespace so they coexist in one assembly; the top type is named after the table (an unnamed table's is Row). Regenerate with `node scripts/make-fixtures.js` then re-running the CLI for each case (see codegen.test.js).",
+  "cases": [
+    { "fixture": "js-plain.jzm", "name": "Row", "namespace": "Jazmin.Generated.Plain", "cs": "js-plain.cs", "ts": "js-plain.ts" },
+    { "fixture": "js-nested.jzm", "name": "Row", "namespace": "Jazmin.Generated.Nested", "cs": "js-nested.cs", "ts": "js-nested.ts" },
+    { "fixture": "js-tables.jzm", "name": "People", "namespace": "Jazmin.Generated.Tables", "cs": "js-tables-people.cs", "ts": "js-tables-people.ts" },
+    { "fixture": "js-tables.jzm", "table": "countries", "name": "Countries", "namespace": "Jazmin.Generated.Tables", "cs": "js-tables-countries.cs", "ts": "js-tables-countries.ts" },
+    { "fixture": "js-codegen-nested.jzm", "name": "Row", "namespace": "Jazmin.Generated.Codegen", "cs": "js-codegen.cs", "ts": "js-codegen.ts" }
+  ]
+}

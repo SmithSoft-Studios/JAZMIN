@@ -533,6 +533,52 @@ jazmin schema customers.jzm                 # the open table as a JSON Schema
 jazmin schema sales.jzm --table line_items  # another table of a multi-table file
 ```
 
+**Generate code from a file (`--as cs|ts`).** The same command turns a table's
+columns into C# classes (for the .NET library's `Query<T>` / `DeserializeObject<T>`)
+or TypeScript interfaces (for what `find()` returns):
+
+```sh
+jazmin schema customers.jzm --as cs   # C# classes
+jazmin schema customers.jzm --as ts   # TypeScript interfaces
+```
+
+C# maps `int`→`long`, `decimal`→`decimal`, `datetime`→`DateTime`, `binary`→`byte[]`,
+`bool`→`bool`, `float`→`double`, `string`→`string`, `json`→`JsonNode?`; a nullable
+column is `T?`, a nested `object` becomes its own class and a `list` an
+`IReadOnlyList<...>`. The property is the PascalCase of the column, with a
+`[JazminProperty("<col>")]` only where that name would not bind (e.g. `first_name`):
+
+```csharp
+namespace Jazmin.Generated;
+
+public class Row
+{
+    public long Id { get; set; }
+
+    [JazminProperty("first_name")]
+    public string? FirstName { get; set; }
+
+    public DateTime? Joined { get; set; }
+}
+```
+
+TypeScript uses the types the reader returns — `int`→`number | bigint`,
+`decimal`→`string`, `datetime`→`Date`, `binary`→`Uint8Array`, `json`→`unknown` — a
+nullable column adds `| null`, and a non-identifier column name is quoted:
+
+```ts
+export interface Row {
+  id: number | bigint;
+  first_name: string | null;
+  joined: Date | null;
+}
+```
+
+The top type is named after the table (an unnamed table's is `Row`; `--name`
+overrides it), and `--namespace` sets the C# namespace (default `Jazmin.Generated`).
+Code generation is the JavaScript CLI only (there is no .NET CLI); the types are
+derived from the file's columns, so nothing is written to it.
+
 ### 4.4 Streaming very large data
 
 ```js

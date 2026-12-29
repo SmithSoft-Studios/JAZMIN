@@ -1,0 +1,15 @@
+{
+  "comment": "Type-checks the TypeScript codegen goldens (J-8 Part 2) under `npm run typecheck` in js/. allowImportingTsExtensions lets assignable.ts import the generated .ts by name; noEmit keeps it a check only.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "typeRoots": ["../../../js/node_modules/@types"],
+    "types": ["node"],
+    "paths": { "@smithsoft-studios/jazmin": ["../../../js/src/index.d.ts"] }
+  },
+  "include": ["*.ts"]
+}

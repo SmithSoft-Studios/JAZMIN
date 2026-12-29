@@ -7,6 +7,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **JS: C# classes and TypeScript interfaces from a file (`jazmin schema file.jzm --as cs|ts`, and the library's
+  `toCSharp` / `toTypeScript`).** Generates, from the table's columns (nested columns walked, spec 5.4), either C#
+  classes for the .NET library's `Query<T>` / `DeserializeObject<T>` or TypeScript interfaces describing what `find()`
+  returns. C#: the type mapping inverts `TypeMap.Infer` (`int`→`long`, `decimal`→`decimal`, `datetime`→`DateTime`,
+  `binary`→`byte[]`, `bool`→`bool`, `float`→`double`, `string`→`string`, `json`→`JsonNode?`), a nullable column is
+  `T?`, each nested `object` becomes its own POCO and a `list` an `IReadOnlyList<...>`; a `[JazminProperty("<col>")]` is
+  emitted only where the PascalCase property name would not bind case-insensitively (e.g. `first_name`→`FirstName`).
+  TypeScript: the types are what the reader actually returns (`int`→`number | bigint`, `decimal`→`string`,
+  `datetime`→`Date`, `binary`→`Uint8Array`, `bool`→`boolean`, `float`→`number`, `json`→`unknown`), a nullable column
+  adds `| null`, `object`→a nested `interface`, `list`→`T[]`, and a column name that is not an identifier is quoted.
+  The top type is named after the table (an unnamed table's is `Row`; `--name` overrides it); `--namespace` sets the C#
+  namespace (default `Jazmin.Generated`). The generated C# compiles and reads its fixture through `Query<T>` (proved by
+  the .NET `CodegenTests` against committed goldens), and the TypeScript type-checks (`spec/conformance/codegen`). Part
+  2 of J-8 — the types are derived from `reader.columns`, **no format or crypto change**; JavaScript CLI only (there is
+  no .NET CLI). See `docs/design/schema-and-codegen.md`.
 - **JS and .NET: a table's rows as a JSON Schema in one call (`reader.jsonSchema()` / `JazminReader.JsonSchema()`, and
   `jazmin schema file.jzm [--table name]`).** Returns a JSON Schema (draft 2020-12) describing one row of the reader's
   table: a property per visible column, nested list and object columns walked (spec 5.4), non-nullable columns in
