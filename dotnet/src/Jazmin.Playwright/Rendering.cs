@@ -25,11 +25,6 @@ internal static partial class Rendering
     private const long MaxSafeInt = (1L << 53) - 1;
 
     private static readonly HashSet<string> Ordered = ["bool", "int", "float", "decimal", "string", "datetime"];
-    private static readonly string[] PdfFormats =
-        ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"];
-
-    [GeneratedRegex(@"^(?:0|\d+(?:\.\d+)?(?:px|in|cm|mm))$")]
-    private static partial Regex CssLength();
 
     // The types that run as a document (get a Content-Security-Policy), as in server.js ACTIVE.
     [GeneratedRegex(@"^(text/html|application/xhtml\+xml|image/svg\+xml|text/xml|application/xml)\b")]
@@ -389,55 +384,7 @@ internal static partial class Rendering
     }
 
     /// <summary>Page settings checked as a writer checks package.pdf: a clean JSON copy with only the settings browsers
-    /// take, or a JazminValidationException (files.js normalizePdf). For settings from an untrusted place.</summary>
-    internal static JsonObject NormalizePdf(JsonNode? pdf, string where)
-    {
-        if (pdf is not JsonObject obj)
-            throw new JazminValidationException($"{where} must be an object");
-        var outp = new JsonObject();
-        foreach (var pair in obj)
-        {
-            var name = pair.Key;
-            var value = pair.Value;
-            switch (name)
-            {
-                case "format":
-                    var format = value?.GetValueKind() == JsonValueKind.String ? (string?)value : null;
-                    if (format is null || Array.IndexOf(PdfFormats, format) < 0)
-                        throw new JazminValidationException($"{where}.format: '{value}' is not one of {string.Join(", ", PdfFormats)}");
-                    outp["format"] = format;
-                    break;
-                case "landscape":
-                case "printBackground":
-                case "preferCSSPageSize":
-                    if (value?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
-                        throw new JazminValidationException($"{where}.{name} must be true or false");
-                    outp[name] = (bool)value!;
-                    break;
-                case "scale":
-                    if (value?.GetValueKind() != JsonValueKind.Number || (double)value! is var s && !(s >= 0.1 && s <= 2))
-                        throw new JazminValidationException($"{where}.scale must be a number from 0.1 to 2");
-                    outp["scale"] = s;
-                    break;
-                case "margin":
-                    if (value is not JsonObject margin)
-                        throw new JazminValidationException($"{where}.margin must be an object: {{ top, right, bottom, left }}");
-                    var outMargin = new JsonObject();
-                    foreach (var side in margin)
-                    {
-                        if (side.Key is not ("top" or "right" or "bottom" or "left"))
-                            throw new JazminValidationException($"{where}.margin: unknown side '{side.Key}'");
-                        var length = side.Value?.GetValueKind() == JsonValueKind.String ? (string?)side.Value : null;
-                        if (length is null || !CssLength().IsMatch(length))
-                            throw new JazminValidationException($"{where}.margin.{side.Key}: '{side.Value}' must be a length such as 12mm, 1cm, 0.5in or 20px");
-                        outMargin[side.Key] = length;
-                    }
-                    outp["margin"] = outMargin;
-                    break;
-                default:
-                    throw new JazminValidationException($"{where}: unknown setting '{name}' (format, landscape, margin, scale, printBackground, preferCSSPageSize)");
-            }
-        }
-        return outp;
-    }
+    /// take, or a JazminValidationException (files.js normalizePdf). For settings from an untrusted place. The check
+    /// itself lives in the core Jazmin package (<see cref="JazminPageSettings"/>), so it needs no Microsoft.Playwright.</summary>
+    internal static JsonObject NormalizePdf(JsonNode? pdf, string where) => JazminPageSettings.Check(pdf, where);
 }

@@ -62,7 +62,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Arrow interop | — | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Reader refresh / changed / cache** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | — Host-specific — | | | | | | |
-| Page / server / PDF-render helpers (#569) | ✅ | 🔶 | — | ✅ | — | — |
+| Page / server / PDF-render helpers (#569) | ✅ | ✅ | — | ✅ | — | — |
 | Viewer / browser reader | ✅ | — | — | — | — | — |
 | — Net-new, missing everywhere — | | | | | | |
 | Schema as JSON Schema + codegen (J-8) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -126,8 +126,12 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 
-10. **#569 page, server and PDF helpers for Python and .NET** (and .NET's own gaps: `renderPdf`, `portableHtml`).
-    Settle the issue's open Decisions first. Not held against C or Java.
+10. **#569 page, server and PDF helpers for Python and .NET.** .NET is now complete: `renderPdf`/`renderImage`
+    (`Jazmin.Playwright`), `PortableScript`, `PortableHtml`, the framework-agnostic `JazminFileHandler` in core,
+    `DocumentPolicy`, `JazminPageSettings.Check` (page-settings validation) in core, and `MapJazminFiles`
+    (`Jazmin.AspNetCore`).
+    Python still owns the row (`portable_html` and the rest). Settle the issue's open Decisions first. Not held against
+    C or Java.
 
 ## Sequence
 

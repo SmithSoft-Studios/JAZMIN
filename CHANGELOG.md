@@ -568,6 +568,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
   rows from `start` on (never an overrun error), and `count == 0` gives an empty stream; a negative `start` or `count`
   is refused. Additive — `getRow`, `query` and the other methods are unchanged. The same logical contract as the core,
   C, Python and .NET surfaces.
+- **.NET: `JazminFile.PortableHtml`, a framework-agnostic `JazminFileHandler` in core, and page-settings validation
+  moved into core — the last of #569 for .NET (presentation/IO only, no format or crypto change).**
+  `JazminFile.PortableHtml(path | bytes, name)` writes a portable copy of a .jzm — the web viewer as one HTML file
+  with the file inside, offline — **byte-for-byte identical** to the JavaScript library's `portableHtml`. The viewer
+  assets (`js/viewer/` and the built `js/browser/jazmin-browser-*.js` reader) are embedded straight from the
+  repository as `EmbeddedResource`, the way `PortableScript` and `Jazmin.Playwright`'s `document-api.js` are sourced,
+  so there is no hand-copied content to drift; core `Jazmin` stays dependency-free. `JazminFileHandler` (core) answers
+  requests for a reader's embedded files by path with no web framework — the .NET companion to JavaScript
+  `createFileHandler` and Python `file_handler` — with byte ranges (206/416), ETags (304), HEAD, the document policy
+  (and a sandbox by default) on pages and SVG, and a 403 for a file behind a lock the reader has not unlocked (spec
+  6.8.1), checked live; `Jazmin.AspNetCore`'s `MapJazminFiles` now calls it, with its public behaviour unchanged. Page
+  settings from an untrusted place are now validated by `JazminPageSettings.Check` in core, so the check needs no
+  Microsoft.Playwright; `Jazmin.Playwright`'s `JazminDocument.CheckPageSettings` delegates to it. New tests in
+  `dotnet/tests/Jazmin.Tests/PortableHtmlTests.cs` (mirroring `js/test/portable.test.js`, plus a byte-for-byte check
+  against node), `FileHandlerTests.cs` (mirroring `js/test/server.test.js`) and `PageSettingsTests.cs`.
 
 ### Changed
 - **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before

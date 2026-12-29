@@ -1,9 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Net.Http.Headers;
 
 namespace Jazmin.AspNetCore;
 
@@ -27,7 +25,7 @@ public sealed class JazminFilesOptions
 }
 
 /// <summary>ASP.NET Core endpoints for JAZMIN files.</summary>
-public static partial class JazminEndpointRouteBuilderExtensions
+public static class JazminEndpointRouteBuilderExtensions
 {
     /// <summary>
     /// Serves the embedded files of .jzm files at <c>{pattern}/{path}</c> (GET and HEAD): for example
@@ -47,13 +45,22 @@ public static partial class JazminEndpointRouteBuilderExtensions
         ArgumentNullException.ThrowIfNull(resolver);
         var settings = options ?? new JazminFilesOptions();
         return endpoints.MapMethods($"{pattern.TrimEnd('/')}/{{**jazminPath}}", [HttpMethods.Get, HttpMethods.Head],
-            (Delegate)((HttpContext context) => ServeAsync(context, resolver, settings))); // a route handler: its IResult is written
+            (Delegate)((HttpContext context) => ServeAsync(context, resolver, settings))); // writes the response itself
     }
 
-    private static async Task<IResult> ServeAsync(HttpContext context, Func<HttpContext, ValueTask<JazminFileSource?>> resolver, JazminFilesOptions settings)
+    // Statuses for which the response is the status alone (no headers, no body), as the previous Results.NotFound /
+    // Results.StatusCode gave them: a key or file that does not fit, a locked file (spec 6.8.1), and a bad method/path.
+    private static readonly HashSet<int> StatusOnly = [StatusCodes.Status400BadRequest, StatusCodes.Status403Forbidden,
+        StatusCodes.Status404NotFound, StatusCodes.Status405MethodNotAllowed];
+
+    private static async Task ServeAsync(HttpContext context, Func<HttpContext, ValueTask<JazminFileSource?>> resolver, JazminFilesOptions settings)
     {
         var path = context.Request.RouteValues["jazminPath"] as string;
-        if (string.IsNullOrEmpty(path) || await resolver(context) is not { } source) return Results.NotFound();
+        if (string.IsNullOrEmpty(path) || await resolver(context) is not { } source)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
         JazminReader reader;
         try
         {
@@ -61,32 +68,41 @@ public static partial class JazminEndpointRouteBuilderExtensions
         }
         catch (JazminKeyException)
         {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
         }
         catch (IOException e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            return Results.NotFound();
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
         }
         context.Response.RegisterForDispose(reader);
-        var file = reader.Files.FirstOrDefault(f => f.Path == path);
-        if (file is null) return Results.NotFound(); // absent, or not visible with this key: the same answer
-        // A file behind a lock this reader has not unlocked (spec 6.8.1): 403 before any header, so nothing of it is
-        // written and no byte sent. The caller can unlock the reader first. OpenFile would otherwise throw mid-stream.
-        if (file.Lock is { Unlocked: false }) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
-        var headers = context.Response.Headers;
-        headers.XContentTypeOptions = "nosniff";
-        headers.CacheControl = settings.CacheControl;
-        if (ActiveType().IsMatch(file.Type))
+        // The framework-agnostic core handler decides status, headers, ranges, ETags, the policy and the locked-file
+        // 403; this endpoint only writes its answer. The route value is already URL-decoded, so it is re-encoded for the
+        // handler, which decodes it back (the handler also serves raw hosts, where the path is still encoded).
+        var handler = new JazminFileHandler(reader, new JazminFileHandlerOptions { Origin = settings.Origin, Sandbox = settings.Sandbox });
+        var encoded = string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
+        var response = handler.Handle(encoded, new JazminFileRequest
         {
-            var policy = DocumentPolicy.For(reader.Package, settings.Origin);
-            headers.ContentSecurityPolicy = settings.Sandbox ? $"{policy}; {DocumentPolicy.Sandbox}" : policy;
-        }
-        // A seekable stream that decodes one block at a time: ASP.NET serves ranges, HEAD and 304s from it.
-        return Results.Stream(reader.OpenFile(path), string.IsNullOrEmpty(file.Type) ? "application/octet-stream" : file.Type,
-            enableRangeProcessing: true, entityTag: new EntityTagHeaderValue($"\"{file.Sha256}\""));
-    }
+            Method = context.Request.Method,
+            Range = context.Request.Headers.Range.Count > 0 ? context.Request.Headers.Range.ToString() : null,
+            IfNoneMatch = context.Request.Headers.IfNoneMatch.Count > 0 ? context.Request.Headers.IfNoneMatch.ToString() : null,
+        });
 
-    [GeneratedRegex(@"^(text/html|application/xhtml\+xml|image/svg\+xml|text/xml|application/xml)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ActiveType();
+        if (StatusOnly.Contains(response.Status))
+        {
+            context.Response.StatusCode = response.Status;
+            return;
+        }
+        context.Response.StatusCode = response.Status;
+        foreach (var header in response.Headers)
+            context.Response.Headers[header.Key] = string.Equals(header.Key, "cache-control", StringComparison.OrdinalIgnoreCase)
+                ? settings.CacheControl : header.Value;
+
+        if (response.Status is not (StatusCodes.Status200OK or StatusCodes.Status206PartialContent) || HttpMethods.IsHead(context.Request.Method))
+            return; // 304 and 416, and every HEAD: headers only, no body (Content-Length already set)
+        await using var stream = response.OpenStream();
+        await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
+    }
 }

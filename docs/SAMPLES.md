@@ -93,6 +93,7 @@ viewer.
 | Document pages as tabs, the document's own files (19.7) | 38 | 39 | `documents.html` (client file) |
 | A page only some keys see (19.7) | 38 | 39 | `shared.html` (HR's Pay review tab) |
 | A small file that opens itself from disk (24.4) | 18 | 20 | `small-file.html` |
+| A portable copy as one HTML page, the core file handler, and page-settings check (19.4, 24) | 14, 16 | 50 | `portableHtml` (Save as HTML) |
 
 ## Publisher signatures
 

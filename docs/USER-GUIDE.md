@@ -4342,17 +4342,34 @@ app.MapJazminFiles("/docs/{id}", async context =>
   is served only what that key can see (404 otherwise). A key that cannot
   open the file (wrong, expired, revoked) answers 403, as does a file behind
   a lock the reader has not unlocked (decided before any header).
-- **Byte ranges, HEAD and 304s** come from ASP.NET's own file handling,
-  over a stream that decodes one 256 KiB block at a time.
+- **Byte ranges (206/416), HEAD and 304s** are decided by the core
+  `JazminFileHandler` (see below), which `MapJazminFiles` calls, over a stream
+  that decodes one 256 KiB block at a time.
 - **Pages and SVG** get the same policy and sandbox as in JavaScript;
   `new JazminFilesOptions { Sandbox = false, Origin = "https://files.example.com" }`
   turns the sandbox off for files served from an origin of their own.
 - **Another host** (Blazor, a plain `HttpListener`, request interception in a
-  web view): `DocumentPolicy.For(reader.Package, self)` in the core `Jazmin`
-  package returns the same Content-Security-Policy string, and
-  `DocumentPolicy.Sandbox` the sandbox directive, so you can set them yourself
-  without `MapJazminFiles`. (Python: `jazmin.document_policy`; JavaScript:
-  `documentPolicy`.)
+  web view): the framework-agnostic `JazminFileHandler` in the core `Jazmin`
+  package answers requests with no web framework — the companion to JavaScript's
+  `createFileHandler` and Python's `file_handler`:
+
+  ```csharp
+  using Jazmin;
+
+  var handler = new JazminFileHandler(reader); // new JazminFileHandlerOptions { Origin, Sandbox } to configure
+  JazminFileResponse r = handler.Handle(requestPath, new JazminFileRequest
+  {
+      Method = request.Method, Range = request.Headers["Range"], IfNoneMatch = request.Headers["If-None-Match"],
+  });
+  // r.Status, r.Headers (lower-case names), and r.Body or r.OpenStream() (block by block)
+  ```
+
+  It gives the same byte ranges, ETags, the locked-file 403 (spec 6.8.1,
+  decided before any header, checked live) and the document policy. For the
+  policy alone, `DocumentPolicy.For(reader.Package, self)` returns the same
+  Content-Security-Policy string and `DocumentPolicy.Sandbox` the sandbox
+  directive. (Python: `jazmin.file_handler` / `document_policy`; JavaScript:
+  `createFileHandler` / `documentPolicy`.)
 - **PDFs from .NET:** the `Jazmin.Playwright` package renders a document to
   PDF or an image in a Playwright browser (Chromium) you supply, as `renderPdf`
   does in JavaScript — the core `Jazmin` package stays dependency-free:
@@ -4368,9 +4385,19 @@ byte[] pdf = await JazminDocument.RenderPdfAsync("statements/42.jzm", browser, n
 
   `RenderImageAsync` returns an image. `Filter`/`TableFilters`,
   `PdfDefaults`/`Pdf`, `WaitFor` (`Ready`/`Load`), `TimeoutMs`, `OnReady` and
-  `OnDownload` work as in JavaScript, with the same page-settings precedence,
-  and `JazminDocument.CheckPageSettings` checks settings from a page. (Python:
-  `jazmin.render_pdf` / `render_image`.)
+  `OnDownload` work as in JavaScript, with the same page-settings precedence.
+  (Python: `jazmin.render_pdf` / `render_image`.)
+- **Settings from a page are untrusted:** `JazminPageSettings.Check(settings)`
+  in the core `Jazmin` package returns a clean copy with only the page settings
+  or throws, as JavaScript's `checkPageSettings` does — so it needs no
+  Microsoft.Playwright (`Jazmin.Playwright`'s `JazminDocument.CheckPageSettings`
+  delegates to it).
+- **The document as one HTML file**, without a browser:
+  `JazminFile.PortableHtml("statement.jzm")` in the core `Jazmin` package gives
+  the viewer's "Save as HTML" page (section 24) — the viewer with the `.jzm`
+  inside, still encrypted, which asks for the key when opened — byte-for-byte
+  the same text as JavaScript's `portableHtml`. It needs nothing beside it, the
+  publisher check included, so it works offline. (JavaScript: `portableHtml`.)
 
 ### 19.5 Editable documents: changes made in the document
 
