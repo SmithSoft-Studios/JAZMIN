@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterable, Iterator, Sequence
+from concurrent.futures import Future
 from datetime import datetime
 from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, Union, final, overload
 
@@ -569,6 +570,7 @@ class Transaction:
 
     def __enter__(self) -> "Transaction": ...
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> bool: ...
+    def _commit_split(self) -> tuple[_Appended, int]: ...  # internal, for the group writer
 
 def begin_append(
     file: Union[str, "os.PathLike[str]"],
@@ -596,6 +598,48 @@ def begin_append(
     `password`, `codec`, `level`, `chunk_rows`, `chunk_bytes`, `columns`, `add_files`, `remove_files`, `grants` and
     `now`), without `insert`, `upsert` and `delete`: those are given through the transaction's calls, and are refused
     here."""
+
+class AppendWriter:
+    """Many callers' changes merged into few appends (group commit), safe for concurrent callers. `insert`,
+    `upsert` and `delete` each return a `concurrent.futures.Future` of the result of the append that wrote them
+    (shared by the other calls in that batch), or fail with their own error. A background thread writes batches
+    under the file lock (one per batch). `flush()` writes what is waiting and waits for it; `close()` flushes and
+    refuses further calls. It is a context manager: leaving the block closes it. A merged batch is byte-for-byte a
+    single `append()` of those calls (no new kind of file)."""
+
+    def insert(self, rows: Union[Iterable[_RowToWrite], _Table]) -> "Future[_Appended]": ...
+    def upsert(self, rows: Union[Iterable[_RowToWrite], _Table]) -> "Future[_Appended]": ...
+    def delete(self, filter: _Filter) -> "Future[_Appended]": ...
+    def flush(self) -> None: ...
+    def close(self) -> None: ...
+    def __enter__(self) -> "AppendWriter": ...
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> bool: ...
+
+def open_writer(
+    path: Union[str, "os.PathLike[str]"],
+    *,
+    max_delay: float = 0.0,
+    max_rows: int = 10_000,
+    key_columns: Optional[Iterable[str]] = None,
+    table: Optional[str] = None,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    codec: Optional[Literal["deflate", "none"]] = None,
+    level: Optional[int] = None,
+    chunk_rows: Optional[int] = None,
+    chunk_bytes: Optional[int] = None,
+    now: Optional[datetime] = None,
+) -> AppendWriter:
+    """Opens a group writer on the file at `path`: many callers' changes are merged into few appends by a
+    background thread. `insert`, `upsert` and `delete` each return a `concurrent.futures.Future` of the result of the
+    append that wrote them; `flush()` and `close()` wait for what is waiting.
+
+    `max_delay` is how long (in **seconds** — the JavaScript and .NET writers take milliseconds) to wait for more
+    calls before writing; 0 writes as soon as a call arrives. `max_rows` is the most rows an append holds. The other
+    options are `append`'s that apply to every batch (`key_columns`, `table`, `key`, `password`, `codec`, `level`,
+    `chunk_rows`, `chunk_bytes`, `now`); options that change the file as a whole (`metadata`, `grants`, `add_files`,
+    `remove_files`, `columns`) are refused — use `append()` or `begin_append()` for those. A merged batch is
+    byte-for-byte a single `append()` of those calls (no new kind of file)."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

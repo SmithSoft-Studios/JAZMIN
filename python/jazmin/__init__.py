@@ -56,6 +56,7 @@ from ._core import (
     write,
     write_changes,
 )
+from ._group_writer import AppendWriter, open_writer
 from ._compact import compact
 from ._csv import from_csv, import_csv_file
 from ._json import from_json, import_json_file
@@ -78,10 +79,12 @@ __all__ = [
     "ReaderLease",
     "Rows",
     "Transaction",
+    "AppendWriter",
     "Writer",
     "__version__",
     "append",
     "begin_append",
+    "open_writer",
     "compact",
     "from_csv",
     "import_csv_file",
