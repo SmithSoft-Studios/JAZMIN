@@ -1260,6 +1260,24 @@ function nullable(schema) {
   return { ...schema, type: [schema.type, 'null'] };
 }
 
+/**
+ * A JSON Schema (draft 2020-12) describing one row of a table from its public columns (reader.columns):
+ * a property per column, nested columns walked per spec 5.4, non-nullable columns in `required`. A nullable
+ * column (and a float, which is null when not finite) has null added to its type, as columnSchema does for a
+ * list's items and an object's fields. The same wrapper schemaOf emits for a shape, so the library stays
+ * self-consistent, and the .NET library's JazminReader.JsonSchema() mirrors it byte-for-byte.
+ */
+export function rowSchema(columns) {
+  const part = (c) => (c.nullable || c.type === 'float' ? nullable(columnSchema(c)) : columnSchema(c));
+  return {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    properties: Object.fromEntries(columns.map((c) => [c.name, part(c)])),
+    required: columns.filter((c) => !c.nullable).map((c) => c.name),
+    additionalProperties: false,
+  };
+}
+
 /** A JSON Schema (draft 2020-12) describing the shape's JSON output for this reader (a shape, or a saved shape's name). */
 export function shapeSchema(reader, shape) {
   const resolved = resolveShape(reader, shape);

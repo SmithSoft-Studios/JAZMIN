@@ -25,7 +25,7 @@ const withKey = { JAZMIN_KEY: keys.key };
 test('every command has help, and mistakes are usage errors', () => {
   const main = jazmin(['--help']);
   assert.equal(main.status, 0);
-  for (const command of ['inspect', 'query', 'explain', 'advise', 'convert', 'keygen', 'script', 'verify', 'check']) {
+  for (const command of ['inspect', 'schema', 'query', 'explain', 'advise', 'convert', 'keygen', 'script', 'verify', 'check']) {
     assert.match(main.stdout, new RegExp(`^  ${command}`, 'm'));
     const help = jazmin([command, '--help']);
     assert.deepEqual([help.status, help.stdout.startsWith(`Usage: jazmin ${command}`)], [0, true], command);
@@ -44,6 +44,22 @@ test('inspect describes a file, and never prints its key', () => {
   assert.ok(!result.stdout.includes(keys.key) && !result.stderr.includes(keys.key));
   const locked = JSON.parse(jazmin(['inspect', paged]).stdout);
   assert.deepEqual([locked.encrypted, locked.rows, /JAZMIN_KEY/.test(locked.note)], [true, undefined, true]);
+});
+
+test('schema prints the table as a JSON Schema, and --table reaches another table', () => {
+  const tables = path.join(fixtures, 'js-tables.jzm');
+  const result = jazmin(['schema', tables]);
+  assert.equal(result.status, 0);
+  const people = open(tables);
+  assert.equal(result.stdout, `${JSON.stringify(people.jsonSchema(), null, 2)}\n`);
+  const countries = people.openTable('countries');
+  const byTable = jazmin(['schema', tables, '--table', 'countries']);
+  assert.equal(byTable.stdout, `${JSON.stringify(countries.jsonSchema(), null, 2)}\n`);
+  assert.equal(JSON.parse(byTable.stdout).$schema, 'https://json-schema.org/draft/2020-12/schema');
+  countries.close();
+  people.close();
+  const refused = jazmin(['schema', paged]);
+  assert.deepEqual([refused.status, /encrypted|JAZMIN_KEY/.test(refused.stderr)], [1, true]);
 });
 
 test('query prints the rows the library finds, as JSON lines, JSON or CSV', () => {

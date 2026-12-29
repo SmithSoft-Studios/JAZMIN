@@ -494,6 +494,45 @@ browser reader), and however the rows are asked for: rows, column arrays, an
 Arrow stream, and exports to JSON, CSV and XML. Releases up to 1.8.10 (Python
 0.6.0, Java 0.1.0) answered such a `select`, each library in its own way.
 
+**The file's schema as JSON Schema.** `reader.jsonSchema()` returns a JSON Schema
+(draft 2020-12) describing one row of the reader's table, nested list and object
+columns included (spec 5.4):
+
+```js
+const reader = open('customers.jzm');
+reader.jsonSchema();
+// {
+//   $schema: 'https://json-schema.org/draft/2020-12/schema',
+//   type: 'object',
+//   properties: {
+//     id: { type: 'integer' },                               // non-nullable
+//     name: { type: ['string', 'null'] },                    // nullable -> null added to the type
+//     joined: { type: ['string', 'null'], format: 'date-time' },
+//     blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+//     extra: {},                                             // json: any value
+//   },
+//   required: ['id'],                                         // the non-nullable columns
+//   additionalProperties: false,
+// }
+```
+
+The type mapping is `bool`→`boolean`, `int`→`integer`, `float`/`decimal`→`number`
+(a `float` that is not finite reads as null, so null is added to its type),
+`string`→`string`, `datetime`→`{ string, "date-time" }`, `binary`→`{ string, base64 }`,
+`json`→any; a `list` is an `array` with `items`, an `object` is an `object` with its
+`properties`, `required` (all its fields) and `additionalProperties: false`. For a
+multi-table file it describes the open table; `reader.openTable(name).jsonSchema()`
+covers the others.
+
+The .NET library gives the **same** schema from `reader.JsonSchema()` (a
+`System.Text.Json.Nodes.JsonObject`), byte-for-byte for every file. From the command
+line, `jazmin schema file.jzm [--table name]` prints it:
+
+```sh
+jazmin schema customers.jzm                 # the open table as a JSON Schema
+jazmin schema sales.jzm --table line_items  # another table of a multi-table file
+```
+
 ### 4.4 Streaming very large data
 
 ```js

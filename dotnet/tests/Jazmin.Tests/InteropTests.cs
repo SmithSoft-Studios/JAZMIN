@@ -1778,4 +1778,32 @@ public class InteropTests
             Assert.Equal(ids.Count, reader.Count(filter));
         }
     }
+
+    // ---- JSON Schema of a table's rows (J-8, docs/design/schema-and-codegen.md): the cross-library golden ----
+
+    /// <summary>
+    /// Every interop fixture gives the golden JSON Schema in spec/conformance/json-schema.json, byte-for-byte (the same
+    /// text the JavaScript library gives, js/test/schema.test.js). The goldens were generated from the JavaScript
+    /// library, the reference; this proves JazminReader.JsonSchema() matches it.
+    /// </summary>
+    [Fact]
+    public void JsonSchema_MatchesTheGoldenForEveryFixture()
+    {
+        var golden = JsonNode.Parse(File.ReadAllText(Path.Combine(Dir, "..", "conformance", "json-schema.json")))!.AsObject();
+        var schemas = golden["schemas"]!.AsObject();
+        var checkedAny = false;
+        foreach (var entry in golden["fixtures"]!.AsArray())
+        {
+            var file = (string)entry!["file"]!;
+            var path = Path.Combine(Dir, file);
+            if (!File.Exists(path)) continue; // dotnet-*.jzm: written when the fixtures are regenerated (JAZMIN_WRITE_FIXTURES=1)
+            var table = (string?)entry["table"];
+            var expected = schemas[(string)entry["schema"]!]!.ToJsonString();
+            using var reader = JazminReader.Open(path);
+            using var target = table is null ? null : reader.OpenTable(table);
+            Assert.Equal(expected, (target ?? reader).JsonSchema().ToJsonString());
+            checkedAny = true;
+        }
+        Assert.True(checkedAny, "no schema fixtures were found in spec/fixtures");
+    }
 }

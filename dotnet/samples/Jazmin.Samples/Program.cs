@@ -1181,6 +1181,18 @@ using (var directoryTxns = directoryReader.OpenTable("transactions"))
     Console.WriteLine($"51. One call wrote {string.Join(", ", directoryReader.Tables)}: {directoryClients.Rows<Client>().Count()} clients, {directoryTxns.Rows<Transaction>().Count()} transactions");
 // 51. One call wrote clients, transactions: 2 clients, 3 transactions
 
+// --- 52. A table's rows as a JSON Schema (USER-GUIDE 4.3): draft 2020-12, one call, nested columns included. The same
+// bytes the JavaScript library's reader.jsonSchema() gives; for a multi-table file, OpenTable(name).JsonSchema() (the
+// CLI's --table) covers the others.
+using (var schemaReader = JazminReader.Open(directoryBytes))
+using (var schemaTxns = schemaReader.OpenTable("transactions"))
+{
+    var clientsSchema = schemaReader.JsonSchema();
+    var txnsSchema = schemaTxns.JsonSchema();
+    Console.WriteLine($"52. {(string?)clientsSchema["$schema"]} | clients {clientsSchema["properties"]!.AsObject().Count} cols required {clientsSchema["required"]!.ToJsonString()} | transactions.Amount {txnsSchema["properties"]!["Amount"]!.ToJsonString()}");
+}
+// 52. https://json-schema.org/draft/2020-12/schema | clients 2 cols required [] | transactions.Amount {"type":["number","null"]}
+
 Directory.Delete(dir, true);
 
 /// <summary>

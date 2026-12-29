@@ -778,4 +778,19 @@ board48.close();
 cache48.close();
 // 48. true 2 rows | [ 4, 4 ] [ 4, 4 ] 2 readers cached
 
+// 49. A row's JSON Schema in one call (USER-GUIDE 4.3): draft 2020-12, nested columns included. The .NET library's
+// JsonSchema() gives the same bytes, and `jazmin schema file.jzm` prints it.
+const file49 = path.join(dir, 'teams49.jzm');
+write(file49, [{ id: 1, members: [{ name: 'Ann', lead: true }] }], {
+  columns: [
+    { name: 'id', type: 'int', nullable: false },
+    { name: 'members', type: 'list', item: { name: 'member', type: 'object', fields: [{ name: 'name', type: 'string' }, { name: 'lead', type: 'bool' }] } },
+  ],
+});
+const reader49 = open(file49);
+const schema49 = reader49.jsonSchema();
+console.log('49.', schema49.$schema, '| required', schema49.required, '| members', JSON.stringify(schema49.properties.members));
+reader49.close();
+// 49. https://json-schema.org/draft/2020-12/schema | required [ 'id' ] | members {"type":["array","null"],"items":{"type":["object","null"],"properties":{"name":{"type":["string","null"]},"lead":{"type":["boolean","null"]}},"required":["name","lead"],"additionalProperties":false}}
+
 fs.rmSync(dir, { recursive: true, force: true });

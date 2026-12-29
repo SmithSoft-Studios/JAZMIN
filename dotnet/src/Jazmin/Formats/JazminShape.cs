@@ -1558,9 +1558,50 @@ public sealed class JazminShape
         return schema;
     }
 
+    /// <summary>
+    /// JSON Schema of a column's values: lists and objects with their items and fields walked (spec 5.4). Mirrors the
+    /// JavaScript library's columnSchema (js/src/shape.js) byte-for-byte: a float, and a nullable item or field, has
+    /// null added to its type; an object's fields are all required.
+    /// </summary>
+    private static JsonObject ColumnSchema(JazminColumn column)
+    {
+        static JsonObject Part(JazminColumn c) => c.Nullable || c.Type == JazminType.Float ? Nullable(ColumnSchema(c)) : ColumnSchema(c);
+        if (column.Type == JazminType.List) return new JsonObject { ["type"] = "array", ["items"] = Part(column.Item!) };
+        if (column.Type == JazminType.Object)
+        {
+            var fields = column.Fields ?? [];
+            return new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject(fields.Select(f => KeyValuePair.Create(f.Name, (JsonNode?)Part(f)))),
+                ["required"] = new JsonArray(fields.Select(f => (JsonNode?)JsonValue.Create(f.Name)).ToArray()),
+                ["additionalProperties"] = false,
+            };
+        }
+        return JsonType(column.Type);
+    }
+
+    /// <summary>
+    /// A JSON Schema (draft 2020-12) describing one row of a table from its columns, nested columns included (spec 5.4):
+    /// a property per column, non-nullable columns in <c>required</c>. The same wrapper <see cref="ToJsonSchema"/> emits
+    /// for a shape, and the JavaScript library's rowSchema (reader.jsonSchema()), byte-for-byte.
+    /// </summary>
+    internal static JsonObject RowSchema(IReadOnlyList<JazminColumn> columns)
+    {
+        static JsonObject Part(JazminColumn c) => c.Nullable || c.Type == JazminType.Float ? Nullable(ColumnSchema(c)) : ColumnSchema(c);
+        return new JsonObject
+        {
+            ["$schema"] = "https://json-schema.org/draft/2020-12/schema",
+            ["type"] = "object",
+            ["properties"] = new JsonObject(columns.Select(c => KeyValuePair.Create(c.Name, (JsonNode?)Part(c)))),
+            ["required"] = new JsonArray(columns.Where(c => !c.Nullable).Select(c => (JsonNode?)JsonValue.Create(c.Name)).ToArray()),
+            ["additionalProperties"] = false,
+        };
+    }
+
     private static JsonObject Schema(Node node, bool mayBeEmpty) => node switch
     {
-        Col c => c.Column.Nullable || mayBeEmpty || c.Column.Type == JazminType.Float ? Nullable(JsonType(c.Column.Type)) : JsonType(c.Column.Type),
+        Col c => c.Column.Nullable || mayBeEmpty || c.Column.Type == JazminType.Float ? Nullable(ColumnSchema(c.Column)) : ColumnSchema(c.Column),
         Lit l => new JsonObject { ["const"] = l.Value?.DeepClone() },
         Meta => new JsonObject(),
         Agg { Op: "count" } => new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
