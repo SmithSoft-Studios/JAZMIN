@@ -7,6 +7,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **JS and .NET: a table's rows as a JSON Schema in one call (`reader.jsonSchema()` / `JazminReader.JsonSchema()`, and
+  `jazmin schema file.jzm [--table name]`).** Returns a JSON Schema (draft 2020-12) describing one row of the reader's
+  table: a property per visible column, nested list and object columns walked (spec 5.4), non-nullable columns in
+  `required`, and null added to the type of a nullable column (and of a `float`, which is null when not finite). The
+  type mapping is the one `shapeSchema` / `ToJsonSchema` already use (bool→boolean, int→integer, float/decimal→number,
+  string→string, datetime→`{string, "date-time"}`, binary→`{string, base64}`, json→any). For a multi-table file it
+  describes the open table; `openTable(name).jsonSchema()` (or the CLI `--table`) covers the others. The two libraries
+  give the **same schema byte-for-byte** for every interop fixture, proved against a shared golden
+  (`spec/conformance/json-schema.json`). This also corrects the .NET schema builder, which until now emitted an empty
+  `{}` for a nested column referenced by a shape instead of recursing into its items/fields (a parity fix;
+  `ToJsonSchema` now matches JavaScript for such shapes). Part 1 of J-8 — derived metadata only, **no format or crypto
+  change**; code generation (`--as cs|ts`) is Part 2 (`docs/design/schema-and-codegen.md`).
 - **.NET: a typed multi-table one-shot write (`JazminConvert.SerializeObjects` / `JazminSerializer.Serialize(stream |
   path, tablesByName)`).** Writes several named tables to one file in a single call, the typed mirror of the existing
   `SerializeObject` single-table write and of the other libraries' multi-table one-shot (Python `write(file,

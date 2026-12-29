@@ -35,6 +35,7 @@ viewer.
 | Progress and Stop on long reads (22.1) | 33 | 34 | the viewer's busy display (`pick-file.html`) |
 | Readers kept open: `changed()`, `refresh()`, a reader cache (20.10) | 48 | 48 | |
 | Text orders: ignoring case, numbers by value (16.1) | 31 | 32 | `sort-order.html` |
+| A row's JSON Schema in one call: `jsonSchema()` / `JsonSchema()`, `jazmin schema` (4.3) | 49 | 52 | |
 | Which versions read a file (3.2) | 26 | 27 | |
 
 ## Changing files

@@ -15,6 +15,7 @@ Usage: jazmin <command> [options]
 
 Commands:
   inspect <file>    What a file holds: format, encryption, tables, columns, rows, chunks, indexes
+  schema <file>     The table's rows as a JSON Schema (draft 2020-12), nested columns included
   query <file>      Rows matching a filter, as JSON lines, JSON or CSV, or in an export shape as JSON or XML
   explain <file>    How a query runs; with --analyze, what it read
   advise <file>     Layout advice: how many chunks a value spans, and a better sortedBy or chunkRows
@@ -32,6 +33,11 @@ Run "jazmin <command> --help" for a command's options.`,
 
 Prints a JSON description of the file, with the export shapes saved in it that the key can use. Without a key, an
 encrypted file shows only its format and flags.`,
+  schema: `Usage: jazmin schema <file> [--table <name>]
+
+Prints a JSON Schema (draft 2020-12) describing one row of the table, with nested list and object columns (spec
+5.4). The same schema the library's reader.jsonSchema() / JsonSchema() gives. Use --table to describe another table
+of a multi-table file.`,
   query: `Usage: jazmin query <file> [--filter <json>] [--select a,b] [--offset n] [--limit n] [--format jsonl|json|csv] [--table <name>]
        jazmin query <file> --shape <name> | --shape-file <shape.json> [--filter <json>] [--format json|xml]
 
@@ -221,6 +227,17 @@ const commands = {
         shapes: reader.shapes.map((s) => ({ name: s.name, ...(s.description ? { description: s.description } : {}), ...(s.default ? { default: true } : {}), ...(s.table ? { table: s.table } : {}) })),
         metadata: reader.metadata,
       }, null, 2));
+    } finally {
+      reader.close();
+    }
+  },
+
+  schema(args) {
+    const { values, positionals } = parse(args, { ...KEY_OPTIONS, table: { type: 'string' } });
+    const file = fileArgument(positionals);
+    const reader = openReader(file, values);
+    try {
+      out(JSON.stringify(reader.jsonSchema(), null, 2));
     } finally {
       reader.close();
     }

@@ -1026,6 +1026,14 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     /// <summary>Columns visible to this reader (all columns unless an access key limits them).</summary>
     public IReadOnlyList<JazminColumn> Columns => _visibleColumns;
 
+    /// <summary>
+    /// A JSON Schema (draft 2020-12) describing one row of this reader's table: a property per visible column, nested
+    /// lists and objects walked (spec 5.4), non-nullable columns in <c>required</c>. For a multi-table file it describes
+    /// the table this reader reads; open another with <see cref="OpenTable"/>. The JavaScript library's
+    /// reader.jsonSchema() gives the same.
+    /// </summary>
+    public JsonObject JsonSchema() => Formats.JazminShape.RowSchema(Columns);
+
     /// <summary>Internal: which of <see cref="JazminReadOptions.CandidateKeys"/> opened the file (-1 when none were given).</summary>
     internal int KeyIndex { get; private set; } = -1;
 

@@ -1170,6 +1170,11 @@ export class JazminReader implements Iterable<JazminRow> {
    */
   openTable(name: string): JazminReader;
   readonly columns: JazminColumn[];
+  /**
+   * A JSON Schema (draft 2020-12) describing one row of this reader's table, nested columns included (spec 5.4).
+   * Identical to the .NET library's JsonSchema(). For a multi-table file, openTable(name).jsonSchema() covers the others.
+   */
+  jsonSchema(): Record<string, JsonValue>;
   readonly metadata: Record<string, JsonValue>;
   /** The links the file declares between its tables (metadata 'jazmin.links'). */
   readonly links: JazminLink[];

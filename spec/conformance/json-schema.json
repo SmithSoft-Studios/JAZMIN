@@ -1,0 +1,361 @@
+{
+  "about": "One row of a table's rows as a JSON Schema (draft 2020-12), from reader.jsonSchema() (JavaScript) / JazminReader.JsonSchema() (.NET). Generated from the JavaScript library, the reference (J-8, docs/design/schema-and-codegen.md). Each fixture in spec/fixtures must give the named schema byte-for-byte from both libraries; table names a non-default table (openTable). Nested list and object columns are walked (spec 5.4); a non-nullable column is in required; a nullable column, and a float (null when not finite), has null added to its type.",
+  "fixtures": [
+    {
+      "file": "js-plain.jzm",
+      "schema": "people"
+    },
+    {
+      "file": "dotnet-plain.jzm",
+      "schema": "people"
+    },
+    {
+      "file": "rust-plain.jzm",
+      "schema": "people"
+    },
+    {
+      "file": "js-nested.jzm",
+      "schema": "nested"
+    },
+    {
+      "file": "dotnet-nested.jzm",
+      "schema": "nested"
+    },
+    {
+      "file": "rust-nested.jzm",
+      "schema": "nested"
+    },
+    {
+      "file": "js-tables.jzm",
+      "schema": "people"
+    },
+    {
+      "file": "js-tables.jzm",
+      "table": "countries",
+      "schema": "countries"
+    },
+    {
+      "file": "dotnet-tables.jzm",
+      "schema": "people"
+    },
+    {
+      "file": "dotnet-tables.jzm",
+      "table": "countries",
+      "schema": "countries"
+    },
+    {
+      "file": "rust-tables.jzm",
+      "schema": "people"
+    },
+    {
+      "file": "rust-tables.jzm",
+      "table": "countries",
+      "schema": "countries"
+    },
+    {
+      "file": "js-decimals.jzm",
+      "schema": "decimals"
+    },
+    {
+      "file": "dotnet-decimals.jzm",
+      "schema": "decimals"
+    }
+  ],
+  "schemas": {
+    "people": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "country": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "balance": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "joined": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "active": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "blob": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "contentEncoding": "base64"
+        },
+        "extra": {}
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "nested": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "staff": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "active": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "score": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "pay": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "since": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "photo": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "contentEncoding": "base64"
+              },
+              "extra": {},
+              "tags": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "projects": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "hours": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "hours"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "name",
+              "active",
+              "score",
+              "pay",
+              "since",
+              "photo",
+              "extra",
+              "tags",
+              "projects"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "head": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "city": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "at": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "lat": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "lng": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "lat",
+                "lng"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "city",
+            "at"
+          ],
+          "additionalProperties": false
+        },
+        "grid": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "countries": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "country": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "people": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "firstId": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "decimals": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "item": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "paid": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

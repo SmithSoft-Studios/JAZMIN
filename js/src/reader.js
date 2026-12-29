@@ -31,6 +31,7 @@ import { selectedOnce } from './masks.js';
 import { checkPriority, readThreads } from './priority.js';
 import { directoryShapes, shapeFits } from './saved-shapes.js';
 import { setField } from './schema.js';
+import { rowSchema } from './shape.js';
 import { SectionPool } from './section-pool.js';
 import { decodeSection, sectionKeyCheck, sectionPayloadLength } from './section.js';
 import { decodeBound } from './stats.js';
@@ -1465,6 +1466,16 @@ export class JazminReader {
 
   get columns() {
     return this.#visibleCols.map((i) => ({ ...this.#columns[i] }));
+  }
+
+  /**
+   * A JSON Schema (draft 2020-12) describing one row of this reader's table: a property per visible column,
+   * nested lists and objects walked per spec 5.4. For a multi-table file it describes the table this reader
+   * reads; open another with openTable(name).jsonSchema(). The .NET library's JsonSchema() gives the same.
+   */
+  jsonSchema() {
+    if (this.#closed) throw new JazminValidationError('This reader is closed');
+    return rowSchema(this.columns);
   }
 
   get metadata() {
