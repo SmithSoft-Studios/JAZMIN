@@ -160,6 +160,35 @@ jazmin_writer_free(writer);
 - `jazmin_writer_file` adds a stored file, and `removeFiles` takes some out. In a shared file the owner appends, and
   `grants` gives keys access, or more of it (not less: that takes an update).
 
+## Several changes as one append (a transaction)
+
+```c
+jazmin_transaction *tx = NULL;
+jazmin_begin_append("orders.jzm", key, NULL, NULL, "{\"keyColumns\": [\"id\"]}", &tx, &error);
+jazmin_transaction_rows(tx, NULL, "insert", piece, length, &error);  /* a whole Arrow stream; one ordered call */
+jazmin_transaction_rows(tx, NULL, "upsert", other, other_length, &error);
+jazmin_transaction_delete(tx, NULL, "{\"country\": \"ZW\"}", &error);
+jazmin_transaction_commit(tx, &done, &error);  /* one append, all or nothing; the JSON jazmin_writer_finish gives */
+jazmin_buffer_free(&done);
+jazmin_transaction_free(tx);
+```
+
+- **Several calls, one append.** Each `jazmin_transaction_rows` (Arrow), `jazmin_transaction_csv`,
+  `jazmin_transaction_json`, `jazmin_transaction_xml` (as `"insert"` or `"upsert"`) and `jazmin_transaction_delete`
+  adds **one ordered call**; the row data is whole in that one call. `jazmin_transaction_commit` writes them all as a
+  single append (one pair of flushes), in the order they were added, each call's delete and upsert seeing the file as
+  the earlier calls leave it.
+- **No lock until commit.** Unlike `jazmin_append`, `jazmin_begin_append` opens no file and takes no lock: another
+  writer may work on the file while the transaction collects. `jazmin_transaction_commit` takes the lock and gives it
+  back; `jazmin_transaction_rollback` discards the calls; `jazmin_transaction_free` frees the handle (discarding an
+  uncommitted one).
+- **Parity, not a format change.** A committed batch is byte-for-byte a single `jazmin_append` of the merged rows.
+- **A clash is refused.** A call that would see a row an earlier call adds (a delete matching it, an upsert with its
+  key, or — in a `sortedBy` file — rows sorting before it) makes `jazmin_transaction_commit` return `JAZMIN_VALIDATION`
+  with the file left as it was. A committed, failed or rolled-back handle refuses further calls.
+- `jazmin_begin_append` takes `jazmin_append`'s options (without the rows). Both also take `"now"` (milliseconds since
+  1970) to write a reproducible file, as the JavaScript and .NET `now` option does.
+
 ## Change a file
 
 ```c

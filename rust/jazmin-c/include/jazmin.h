@@ -61,6 +61,12 @@ typedef struct jazmin_secrets jazmin_secrets;
 typedef struct jazmin_stream jazmin_stream;
 
 /*
+ A transaction: calls collected in memory and written by jazmin_transaction_commit as one append, all of them or
+ none. No lock is held and no file is opened until commit.
+ */
+typedef struct jazmin_transaction jazmin_transaction;
+
+/*
  A file being made, or one being added to.
  */
 typedef struct jazmin_writer jazmin_writer;
@@ -761,12 +767,14 @@ jazmin_status jazmin_create(const char *path,
  until jazmin_writer_finish, which appends them. Until then, and if the writer is given up, the file is as it was.
 
  options_json, or NULL: {"table", "keyColumns", "delete", "metadata", "removeFiles", "grants", "columns", "codec",
- "level", "chunkRows", "chunkBytes"}, each optional. "table" is the table added to, the first when left out.
+ "level", "chunkRows", "chunkBytes", "now"}, each optional. "table" is the table added to, the first when left out.
  "keyColumns" are the columns that identify a row for the rows given as "upsert". "delete" is a filter: the rows to
  delete. "metadata" has members that replace the metadata's, or are added to it. "removeFiles" are the paths of
  stored files to leave out. "grants", in a shared file, are keys granted access, or more of it, each as in
  jazmin_create's "access", with its key by its name in secrets. "columns" are the whole definitions of list and
- object columns that are given new fields.
+ object columns that are given new fields. "now" is the append's time in milliseconds since 1970 (the clock when
+ left out), used for the version's modified time and to measure grant expiry: set it to write a reproducible file,
+ as the JavaScript and .NET libraries' "now" option does.
  */
 jazmin_status jazmin_append(const char *path,
                             const char *key,
@@ -982,6 +990,126 @@ jazmin_status jazmin_compact(const char *path,
  path is as it was, and the lock of a file that was being appended to or updated is given back.
  */
 void jazmin_writer_free(struct jazmin_writer *writer);
+
+/*
+ Starts a transaction: several calls written by jazmin_transaction_commit as one append (docs/design/transactions.md),
+ all of them or none. key or password is the file's, or both NULL; a file shared with access keys takes its owner
+ key. secrets may be NULL. *out is a jazmin_transaction, freed with jazmin_transaction_free.
+
+ Unlike jazmin_append, this opens no file and takes no lock here: the file is opened and its lock taken only by
+ jazmin_transaction_commit, which writes the batch and gives the lock back. Until then another writer may work on
+ the file, and the calls are kept in memory.
+
+ A committed batch is byte-for-byte the file a single jazmin_append of the merged rows writes: it is parity, not a
+ change to the format (spec unchanged). The calls are written in the order they are added, and each call's delete
+ and upsert see the file as the earlier calls leave it. A call that would see a row an earlier call adds is a clash
+ (a delete matching it, an upsert with its key, or rows sorting before it in a sorted file): the whole batch is then
+ refused at commit with JAZMIN_VALIDATION, naming the two calls, and nothing is written.
+
+ options_json, or NULL: {"table", "keyColumns", "metadata", "removeFiles", "grants", "columns", "codec", "level",
+ "chunkRows", "chunkBytes", "now"}, as jazmin_append takes them and applying to the whole append. Give no rows here:
+ the rows to insert, upsert and delete come through the transaction's calls, not as options. "table" is the one
+ table the transaction is to, the first when left out; "keyColumns" are the columns that identify a row for upsert;
+ "now" fixes the append's time (milliseconds since 1970) for a reproducible file.
+ */
+jazmin_status jazmin_begin_append(const char *path,
+                                  const char *key,
+                                  const char *password,
+                                  const struct jazmin_secrets *secrets,
+                                  const char *options_json,
+                                  struct jazmin_transaction **out,
+                                  struct jazmin_error **error);
+
+/*
+ Adds one call to the transaction that inserts rows, or upserts them by the options' keyColumns: a whole Arrow IPC
+ stream (its schema and batches, ended). table is NULL for the transaction's table, or its name as begin_append's
+ options gave it. how is "insert" or "upsert". The calls are written in the order they are added. The bytes must be
+ whole in the one call (unlike jazmin_writer_rows, which may be cut across calls): a transaction's call is one unit,
+ and its rows are read at commit.
+ */
+jazmin_status jazmin_transaction_rows(struct jazmin_transaction *txn,
+                                      const char *table,
+                                      const char *how,
+                                      const uint8_t *data,
+                                      size_t len,
+                                      struct jazmin_error **error);
+
+/*
+ Adds one call to the transaction with rows as CSV text (as jazmin_writer_csv reads it): the whole text in one call,
+ its header first. table and how are as for jazmin_transaction_rows. options_json: {"delimiter": ","}, or NULL for a
+ comma. The rows are read at commit.
+ */
+jazmin_status jazmin_transaction_csv(struct jazmin_transaction *txn,
+                                     const char *table,
+                                     const char *how,
+                                     const uint8_t *data,
+                                     size_t len,
+                                     const char *options_json,
+                                     struct jazmin_error **error);
+
+/*
+ Adds one call to the transaction with rows as JSON (spec 10.1, as jazmin_writer_json reads it): an array of objects,
+ JSON Lines, or one object. Give the bytes whole in one call (data and len, from_path NULL), or a file on disk to
+ read at commit (from_path, data NULL and len 0); giving both is refused. table and how are as for
+ jazmin_transaction_rows.
+ */
+jazmin_status jazmin_transaction_json(struct jazmin_transaction *txn,
+                                      const char *table,
+                                      const char *how,
+                                      const char *from_path,
+                                      const uint8_t *data,
+                                      size_t len,
+                                      struct jazmin_error **error);
+
+/*
+ Adds one call to the transaction with rows as XML (spec 10.3, as jazmin_writer_xml reads it). Give the bytes whole
+ in one call (data and len, from_path NULL), or a file on disk to read at commit (from_path, data NULL and len 0);
+ giving both is refused. table and how are as for jazmin_transaction_rows.
+ */
+jazmin_status jazmin_transaction_xml(struct jazmin_transaction *txn,
+                                     const char *table,
+                                     const char *how,
+                                     const char *from_path,
+                                     const uint8_t *data,
+                                     size_t len,
+                                     struct jazmin_error **error);
+
+/*
+ Adds one call to the transaction that deletes the rows a filter matches (spec 9). table is NULL for the
+ transaction's table, or its name. filter_json is the filter, a JSON object. The calls are written in the order they
+ are added.
+ */
+jazmin_status jazmin_transaction_delete(struct jazmin_transaction *txn,
+                                        const char *table,
+                                        const char *filter_json,
+                                        struct jazmin_error **error);
+
+/*
+ Writes the transaction's calls as one append and gives what was done as JSON text, the same shape
+ jazmin_writer_finish gives for an append: [{"table", "rowCount", "inserted", "updated", "deleted", "appendCount",
+ "deletedRowCount", "expiredGrantsRemoved"}]. The file's lock is taken here and given back before this returns.
+
+ On a clash (a call that would see a row an earlier call adds) the whole batch is refused with JAZMIN_VALIDATION and
+ the file is left byte-for-byte as it was; a bad value or filter, or the file locked by another writer, likewise
+ leaves the file unchanged. Either way the transaction ends and refuses further calls: begin a new one. The handle
+ is still to be freed with jazmin_transaction_free.
+ */
+jazmin_status jazmin_transaction_commit(struct jazmin_transaction *txn,
+                                        struct jazmin_buffer *result_out,
+                                        struct jazmin_error **error);
+
+/*
+ Discards the transaction's calls: nothing is written. The transaction ends and refuses further calls. The handle is
+ still to be freed with jazmin_transaction_free. A transaction that has already ended (committed, rolled back, or
+ failed to commit) is JAZMIN_VALIDATION.
+ */
+jazmin_status jazmin_transaction_rollback(struct jazmin_transaction *txn, struct jazmin_error **error);
+
+/*
+ Frees a transaction. One that was not committed is given up, its calls discarded: nothing was written. Freeing NULL
+ does nothing.
+ */
+void jazmin_transaction_free(struct jazmin_transaction *txn);
 
 /*
  A change file (spec 7.9): what the holder of this reader's key wants changed in the file, for its owner to apply
