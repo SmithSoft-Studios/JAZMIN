@@ -5004,52 +5004,18 @@ impl Transaction {
     /// value, a clash, or the file locked by another writer — the file is left byte-for-byte as it was; either way
     /// the transaction ends and refuses further calls.
     fn commit<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        self.taking()?;
-        // Ended before the write: a commit that fails leaves a transaction that refuses further calls, as the core
-        // and the reference libraries do.
-        self.state = TxState::Failed;
-        let pending = std::mem::take(&mut self.calls);
-        // The lock is taken and the file opened once; the rows are turned into values with its columns in between.
-        let opened = py
-            .detach(|| core::Appending::open(&self.path, self.options.key.as_deref(), self.options.password.as_deref()))
-            .map_err(raise)?;
-        let values = Values::new(py)?;
-        let grown = {
-            let chosen = opened.reader().table(self.options.table.as_deref()).map_err(raise)?;
-            // The rows have the fields the append gives the columns.
-            core::grown_columns(chosen.columns(), &self.options.columns).map_err(raise)?
-        };
-        let names: Vec<Py<PyString>> = grown.iter().map(|column| PyString::new(py, &column.name).unbind()).collect();
-        let mut calls = Vec::with_capacity(pending.len());
-        for call in &pending {
-            calls.push(match call {
-                PendingCall::Insert(rows) => core::AppendCall {
-                    insert: values.rows(py, &grown, &names, rows.bind(py), "insert")?,
-                    ..core::AppendCall::default()
-                },
-                PendingCall::Upsert(rows) => core::AppendCall {
-                    upsert: values.rows(py, &grown, &names, rows.bind(py), "upsert")?,
-                    ..core::AppendCall::default()
-                },
-                PendingCall::Delete(filter) => core::AppendCall {
-                    delete: Some(filter.clone()),
-                    ..core::AppendCall::default()
-                },
-            });
-        }
-        let given = std::mem::take(&mut self.options);
         // One append of the whole batch, all of it or none; a clash aborts it and writes nothing (ClashMode::Throw).
-        let (done, _) = py.detach(|| opened.apply_calls(&given, &calls, core::ClashMode::Throw)).map_err(raise)?;
-        self.state = TxState::Committed;
-        let out = PyDict::new(py);
-        out.set_item("row_count", done.row_count)?;
-        out.set_item("inserted", done.inserted)?;
-        out.set_item("updated", done.updated)?;
-        out.set_item("deleted", done.deleted)?;
-        out.set_item("append_count", done.append_count)?;
-        out.set_item("deleted_row_count", done.deleted_row_count)?;
-        out.set_item("expired_grants_removed", done.expired_grants_removed)?;
+        let (out, _) = self.commit_calls(py, core::ClashMode::Throw)?;
         Ok(out)
+    }
+
+    /// Internal, for `open_writer`'s group writer: writes the collected calls as one append in split mode and
+    /// returns `(result, taken)` — the result (as `append` gives it) and how many of the calls were written before
+    /// a clash. A clash does not fail the batch: the calls before it are written and `taken` is fewer than the
+    /// calls given, so the group writer can write the rest in a new append. A bad value still raises (nothing is
+    /// written), as with `commit`. Not part of the public API.
+    fn _commit_split<'py>(&mut self, py: Python<'py>) -> PyResult<(Bound<'py, PyDict>, usize)> {
+        self.commit_calls(py, core::ClashMode::Split)
     }
 
     /// Discards the collected calls: nothing was written. The transaction ends.
@@ -5086,6 +5052,56 @@ impl Transaction {
 }
 
 impl Transaction {
+    /// Writes the collected calls as one append and returns its result (as `append` does) and how many calls were
+    /// written (all of them unless `ClashMode::Split` stopped at a clash). The lock is taken and the file opened
+    /// once; the rows are turned into values with its columns in between. The transaction ends either way: it is set
+    /// to `Failed` before the write (a commit that fails refuses further calls, as the core and the reference
+    /// libraries do) and to `Committed` once it is done.
+    fn commit_calls<'py>(&mut self, py: Python<'py>, mode: core::ClashMode) -> PyResult<(Bound<'py, PyDict>, usize)> {
+        self.taking()?;
+        self.state = TxState::Failed;
+        let pending = std::mem::take(&mut self.calls);
+        let opened = py
+            .detach(|| core::Appending::open(&self.path, self.options.key.as_deref(), self.options.password.as_deref()))
+            .map_err(raise)?;
+        let values = Values::new(py)?;
+        let grown = {
+            let chosen = opened.reader().table(self.options.table.as_deref()).map_err(raise)?;
+            // The rows have the fields the append gives the columns.
+            core::grown_columns(chosen.columns(), &self.options.columns).map_err(raise)?
+        };
+        let names: Vec<Py<PyString>> = grown.iter().map(|column| PyString::new(py, &column.name).unbind()).collect();
+        let mut calls = Vec::with_capacity(pending.len());
+        for call in &pending {
+            calls.push(match call {
+                PendingCall::Insert(rows) => core::AppendCall {
+                    insert: values.rows(py, &grown, &names, rows.bind(py), "insert")?,
+                    ..core::AppendCall::default()
+                },
+                PendingCall::Upsert(rows) => core::AppendCall {
+                    upsert: values.rows(py, &grown, &names, rows.bind(py), "upsert")?,
+                    ..core::AppendCall::default()
+                },
+                PendingCall::Delete(filter) => core::AppendCall {
+                    delete: Some(filter.clone()),
+                    ..core::AppendCall::default()
+                },
+            });
+        }
+        let given = std::mem::take(&mut self.options);
+        let (done, taken) = py.detach(|| opened.apply_calls(&given, &calls, mode)).map_err(raise)?;
+        self.state = TxState::Committed;
+        let out = PyDict::new(py);
+        out.set_item("row_count", done.row_count)?;
+        out.set_item("inserted", done.inserted)?;
+        out.set_item("updated", done.updated)?;
+        out.set_item("deleted", done.deleted)?;
+        out.set_item("append_count", done.append_count)?;
+        out.set_item("deleted_row_count", done.deleted_row_count)?;
+        out.set_item("expired_grants_removed", done.expired_grants_removed)?;
+        Ok((out, taken))
+    }
+
     /// `Ok` while the transaction takes calls; otherwise the error a further call gets.
     fn taking(&self) -> PyResult<()> {
         match self.state.ended() {

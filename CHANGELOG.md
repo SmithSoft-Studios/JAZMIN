@@ -35,6 +35,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
   JavaScript and .NET `now` option. Parity, not a format change: a committed batch is byte-for-byte the file one
   `append()` with the merged rows writes (held against a byte-equality test). The concurrent group writer is still to
   come (docs/TASKS.md H-119).
+- **Python package: the concurrent group writer (several callers' changes merged into few appends).**
+  `jazmin.open_writer(path, *, max_delay=0.0, max_rows=10_000, **options) -> AppendWriter` whose `insert(rows)`,
+  `upsert(rows)` and `delete(filter)` each return a `concurrent.futures.Future` of the result of the append that wrote
+  them (shared by the other calls in that batch), matching the JavaScript `openWriter` and the .NET `OpenWriter`. A
+  background thread drains a queue and writes batches under the file lock (one lock per batch, released between),
+  through the core's split-mode batched engine: a batch starts as soon as a call arrives when `max_delay` is 0, or
+  once `max_rows` rows are waiting, else after `max_delay` **seconds** (the Python idiom, where the JavaScript and
+  .NET writers take milliseconds), and takes queued calls up to `max_rows` rows. A clash starts a new append there; a
+  `JazminValidationError` on a batch of more than one call is retried in halves so a bad row or filter fails only its
+  own call. `flush()` writes what is waiting and waits for it; `close()` flushes then refuses further calls; it is a
+  context manager (leaving the block closes it). Options that change the file as a whole (`metadata`, `grants`,
+  `add_files`, `remove_files`, `columns`) are refused — use `append()` or `begin_append()` for those. Parity, not a
+  format change: a merged batch is byte-for-byte the file one `append()` with the merged calls writes (held against a
+  byte-equality test). A minimal internal `Transaction._commit_split()` reaches the core's `ClashMode::Split` path;
+  no format member, no spec text.
 - **C interface: transactions (several calls as one append).** The C ABI gains `jazmin_begin_append` → an opaque
   `jazmin_transaction`, with `jazmin_transaction_rows` (Arrow), `jazmin_transaction_csv`, `jazmin_transaction_json`,
   `jazmin_transaction_xml` (as `insert` or `upsert`) and `jazmin_transaction_delete` to collect ordered calls,

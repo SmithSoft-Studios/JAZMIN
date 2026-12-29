@@ -157,6 +157,10 @@ viewer.
 - **Python (transactions):** [`python/examples/transactions.py`](../python/examples/transactions.py): several calls
   (upsert, insert, delete) written as one append in a transaction (`jazmin.begin_append` / `commit`, 17.7), a clash
   refused with the file left unchanged, and `rollback` discarding a call.
+- **Python (the group writer):** [`python/examples/group_writer.py`](../python/examples/group_writer.py): twenty
+  worker threads' inserts merged into a few appends by a group writer (`jazmin.open_writer`, 17.8); each call's
+  `concurrent.futures.Future` resolves to the result of the append that wrote it, and upsert and delete through a
+  `with` block that flushes and closes.
 - **Python (a file's per-group actions and page):** [`python/examples/file_enrichment.py`](../python/examples/file_enrichment.py):
   a shared file whose `report.html` has `group_actions` (different actions for two file groups) and is a `page` of the
   document (spec 6.8, 19.3). The owner reads `groups`, `group_actions` and `page` back; an access key that sees the
