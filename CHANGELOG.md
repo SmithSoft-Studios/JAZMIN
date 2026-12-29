@@ -23,6 +23,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   the file one `append` with the merged rows writes (held against a byte-equality test), so every reader of appended
   files reads it; no new format member, no spec text, and `docs/design/transactions.md` records "No change to the
   file format." The Python, C and Java bindings and the concurrent group writer follow (docs/TASKS.md).
+- **Python package: transactions (several calls as one append).** `jazmin.begin_append(file, **options)` returns a
+  `Transaction` whose `insert(rows)`, `upsert(rows)` and `delete(filter)` collect calls in memory and whose `commit()`
+  writes them as one append (returning the same result dict as `append()`), all of them or none; `rollback()` discards
+  them. It takes no lock or file handle until commit, and a committed, failed or rolled-back transaction refuses
+  further calls. It is a context manager: a transaction still open when a `with` block ends is rolled back — commit is
+  explicit. A call that would see a row an earlier call adds (a delete matching it, an upsert with its key, rows
+  sorting before it in a sorted file, or any delete after an adding call in a table with masked columns) is refused at
+  commit with the file left byte-for-byte unchanged. `append()` and `begin_append()` also gain a `now` option (a
+  `datetime` with a time zone) that sets the version's `modified` time and makes the bytes reproducible, matching the
+  JavaScript and .NET `now` option. Parity, not a format change: a committed batch is byte-for-byte the file one
+  `append()` with the merged rows writes (held against a byte-equality test). The concurrent group writer is still to
+  come (docs/TASKS.md H-119).
 - **Python package: a stored file's per-group actions and page in the public API (spec 6.8).** The Python binding
   now carries the format-1.7 per-file enrichment the JavaScript and .NET libraries already write and the Rust core
   round-trips. `jazmin.write(..., files=[...])`, `Writer.add_file` and `append(..., add_files=[...])` accept a file's

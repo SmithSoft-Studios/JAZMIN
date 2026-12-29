@@ -498,6 +498,7 @@ def append(
     add_files: Optional[Iterable[dict[str, Any]]] = None,
     remove_files: Optional[Iterable[str]] = None,
     grants: Optional[Iterable[dict[str, Any]]] = None,
+    now: Optional[datetime] = None,
     progress: Optional[Callable[[dict[str, Any]], object]] = None,
 ) -> _Appended:
     """Appends to a table of a file without writing the file again (spec 11.2), and gives what was done:
@@ -524,7 +525,77 @@ def append(
     `grants`, in a file shared with access keys, grants keys access or more of it, each a dict as `write` takes them in
     `access`, in place of the key's old grant; a key keeps its limit unless `edit` gives one, and an online
     key its unlock token. A grant that opens less than before, or with another token, is refused: the file keeps its
-    secrets, so narrowing a grant, or revoking a key or a token, takes `update`."""
+    secrets, so narrowing a grant, or revoking a key or a token, takes `update`.
+
+    `now` sets the version's `modified` time (a `datetime` with a time zone) and makes the bytes reproducible; the
+    current time when not given."""
+
+class Transaction:
+    """Several calls written by `commit` as one append (spec 11.2): all of them or none, with one pair of flushes to
+    disk. `insert`, `upsert` and `delete` collect calls in memory; they are written in call order, and each call's
+    delete and upsert see the file as the earlier calls leave it, so the file ends as running the calls one at a time
+    — each its own `append` — would. A call that would see a row an earlier call adds (a delete matching it, an upsert
+    with its key, or rows sorting before it in a sorted file) is refused at `commit`, naming the two calls; nothing is
+    written. No lock or file handle is held until commit. A committed batch is byte-for-byte the file one `append`
+    with the merged rows writes — transactions are an API layer, not a new kind of file.
+
+    It is a context manager: a transaction still open when a `with` block ends is rolled back (commit is explicit)::
+
+        with jazmin.begin_append("people.jzm", key_columns=["id"]) as tx:
+            tx.insert([{"id": 10, "name": "Mo"}])
+            tx.delete({"id": 3})
+            tx.commit()
+    """
+
+    def insert(self, rows: Union[Iterable[_RowToWrite], _Table]) -> None:
+        """Adds a call that inserts rows, after the rows the earlier calls add. The rows are checked against the
+        file's columns at `commit`."""
+
+    def upsert(self, rows: Union[Iterable[_RowToWrite], _Table]) -> None:
+        """Adds a call that upserts rows by the `key_columns` given to `begin_append`: rows that replace the rows
+        with the same key, or are added when there are none. Of several rows with one key in a call, the last is
+        kept. Raises if `key_columns` was not given."""
+
+    def delete(self, filter: _Filter) -> None:
+        """Adds a call that deletes the rows a filter matches (spec 9)."""
+
+    def commit(self) -> _Appended:
+        """Writes the collected calls as one append and returns its result, as `append` does. If it fails — a bad
+        value, a clash, or the file locked by another writer — the file is left byte-for-byte as it was; either way
+        the transaction ends and refuses further calls."""
+
+    def rollback(self) -> None:
+        """Discards the collected calls: nothing was written. The transaction ends."""
+
+    def __enter__(self) -> "Transaction": ...
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> bool: ...
+
+def begin_append(
+    file: Union[str, "os.PathLike[str]"],
+    *,
+    key_columns: Optional[Iterable[str]] = None,
+    table: Optional[str] = None,
+    metadata: Optional[dict[str, Any]] = None,
+    key: Optional[str] = None,
+    password: Optional[str] = None,
+    codec: Optional[Literal["deflate", "none"]] = None,
+    level: Optional[int] = None,
+    chunk_rows: Optional[int] = None,
+    chunk_bytes: Optional[int] = None,
+    columns: Optional[Iterable[_Column]] = None,
+    add_files: Optional[Iterable[dict[str, Any]]] = None,
+    remove_files: Optional[Iterable[str]] = None,
+    grants: Optional[Iterable[dict[str, Any]]] = None,
+    now: Optional[datetime] = None,
+) -> Transaction:
+    """Starts a transaction on the file at `file`: the returned `Transaction` collects `insert`, `upsert` and
+    `delete` calls in memory, and `commit()` writes them as one append (returning its result, as `append` does).
+    Nothing is locked or opened until commit.
+
+    The options are `append`'s that apply to the whole append (`key_columns`, `table`, `metadata`, `key`,
+    `password`, `codec`, `level`, `chunk_rows`, `chunk_bytes`, `columns`, `add_files`, `remove_files`, `grants` and
+    `now`), without `insert`, `upsert` and `delete`: those are given through the transaction's calls, and are refused
+    here."""
 
 class _Changes(TypedDict, total=False):
     update: Iterable[dict[str, Any]]

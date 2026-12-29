@@ -153,6 +153,9 @@ viewer.
   `jazmin.serve_files` (WSGI; `serve_files_asgi` for ASGI) serving a file's pages and attachments over HTTP — a page
   with the document's security policy, a whole file streamed with its SHA-256 ETag, a 304 on `If-None-Match`, a byte
   range (206), and a file the key cannot see falling through to the fallback (404).
+- **Python (transactions):** [`python/examples/transactions.py`](../python/examples/transactions.py): several calls
+  (upsert, insert, delete) written as one append in a transaction (`jazmin.begin_append` / `commit`, 17.7), a clash
+  refused with the file left unchanged, and `rollback` discarding a call.
 - **Python (a file's per-group actions and page):** [`python/examples/file_enrichment.py`](../python/examples/file_enrichment.py):
   a shared file whose `report.html` has `group_actions` (different actions for two file groups) and is a `page` of the
   document (spec 6.8, 19.3). The owner reads `groups`, `group_actions` and `page` back; an access key that sees the

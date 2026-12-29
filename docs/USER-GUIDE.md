@@ -3657,6 +3657,20 @@ await using var writer = JazminFile.OpenWriter("orders.jzm", new JazminAppend { 
 var appended = await writer.InsertAsync([row]);  // safe from many threads; DisposeAsync writes what is waiting
 ```
 
+In **Python** the transaction is `jazmin.begin_append`; it is a context manager, and leaving the `with` block without
+`commit()` (or on an exception) rolls back. The group writer is not in Python yet.
+
+```python
+import jazmin
+
+# A transaction: one append, all or nothing. Nothing is locked until commit().
+with jazmin.begin_append("orders.jzm", key=key, key_columns=["id"]) as tx:  # append()'s options, without the rows
+    tx.upsert([{"id": 1, "status": "paid"}])
+    tx.insert([{"id": 3, "status": "new"}])
+    tx.delete({"id": 2})
+    result = tx.commit()  # the append's result, as append() returns it; commit is explicit
+```
+
 In the **Rust core** the transaction is `begin_append`; calls are collected in memory and written as one append by
 `commit`. Nothing is locked until then, and dropping the transaction (or `rollback`) discards it.
 
