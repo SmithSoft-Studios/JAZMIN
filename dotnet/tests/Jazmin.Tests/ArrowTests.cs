@@ -235,14 +235,47 @@ public sealed class ArrowTests
     }
 
     [Fact]
-    public void GetRowsOfOneIsByteIdenticalToGetRow()
+    public void GetRowsIsAWindowedQuery()
     {
+        // GetRows is a thin convenience over the windowed query: byte-equal to ToArrowIpc with Offset/Limit.
         var path = WriteSample();
         try
         {
             using var reader = JazminReader.Open(path);
-            for (long n = 0; n < reader.RowCount; n++)
-                Assert.True(reader.GetRow(n).AsSpan().SequenceEqual(reader.GetRows(n, 1)), $"GetRow({n}) != GetRows({n}, 1)");
+            foreach (var (start, count) in new (long, long)[] { (0, 1), (0, 5), (3, 4), (2, 100), (1, 1) })
+                Assert.True(
+                    reader.GetRows(start, count).AsSpan().SequenceEqual(reader.ToArrowIpc(null, new JazminQueryOptions { Offset = start, Limit = count })),
+                    $"GetRows({start}, {count}) != ToArrowIpc(offset={start}, limit={count})");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void GetRowsIsLiveRowAcrossDeletions()
+    {
+        // Logical, not stored-index: a deleted row is skipped, so GetRows matches the live rows a query returns.
+        var path = Path.Combine(Path.GetTempPath(), $"arrow-del-{Guid.NewGuid():N}.jzm");
+        try
+        {
+            using (var writer = JazminWriter.Create(path, [new JazminColumn("id", JazminType.Int) { Nullable = false }, new JazminColumn("name", JazminType.String)]))
+                for (var i = 0; i < 10; i++)
+                    writer.WriteRow(new Dictionary<string, object?> { ["id"] = (long)i, ["name"] = $"n{i}" });
+            JazminFile.Append(path, new JazminAppend { Delete = JazminFilter.Eq("id", 3L) });
+
+            using var reader = JazminReader.Open(path);
+            var liveIds = reader.Rows().Select(r => (long)r["id"]!).ToList();
+            Assert.DoesNotContain(3L, liveIds); // the deleted row is gone from the live view
+
+            var (_, windowRows) = JazminArrow.ReadRows(reader.GetRows(0, reader.RowCount));
+            var windowIds = windowRows.Select(r => (long)r["id"]!).ToList();
+            Assert.Equal(liveIds, windowIds); // GetRows returns the live rows, skipping the deletion
+
+            // The window at the deletion point is the live rows there, not stored indices around index 3.
+            var (_, sliceRows) = JazminArrow.ReadRows(reader.GetRows(2, 3));
+            Assert.Equal(liveIds.Skip(2).Take(3), sliceRows.Select(r => (long)r["id"]!));
         }
         finally
         {

@@ -39,28 +39,33 @@ public static class JazminArrow
         return stream.ToArray();
     }
 
-    /// <summary>One row by its stored number as a whole Arrow IPC stream of one row (mirrors the core's <c>arrow_row</c> /
-    /// C's <c>jazmin_get_row</c>). The row must be visible with the reader's key.</summary>
+    /// <summary>One row by its <em>stored</em> number as a whole Arrow IPC stream of one row (mirrors the core's
+    /// <c>arrow_row</c> / C's <c>jazmin_get_row</c>): the stored-index single-row primitive. The row must be visible with
+    /// the reader's key; a stored index that is out of range or has been deleted throws
+    /// <see cref="JazminValidationException"/>. For a logical window use <see cref="GetRows"/>.</summary>
     public static byte[] GetRow(this JazminReader reader, long row)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        if (row < 0 || row >= reader.RowCount) throw new JazminValidationException($"Row {row} is out of range");
-        return Window(reader, row, 1);
+        var columns = reader.Columns;
+        var got = reader.Get(row); // stored-index: throws on an out-of-range, deleted or not-visible row
+        using var stream = new MemoryStream();
+        WriteStream(columns, new[] { ArrowConvert.ToArrowRow(columns, col => got.TryGetValue(col.Name, out var v) ? v : null) }, stream);
+        return stream.ToArray();
     }
 
-    /// <summary>Up to <paramref name="count"/> rows beginning at stored row index <paramref name="start"/>, as one Arrow
-    /// IPC stream. A seekable, windowed cursor: <c>start</c> at or after the end gives a valid empty stream, <c>count</c>
-    /// is clamped to the rows available, and <c>GetRows(n, 1)</c> is byte-identical to <see cref="GetRow"/><c>(n)</c>.
-    /// The same semantics on every surface.</summary>
+    /// <summary>A live-row window as one Arrow IPC stream: the same rows as <see cref="ToArrowIpc"/> (and
+    /// <see cref="JazminReader.Find(JazminFilter?, JazminQueryOptions?)"/>) with <c>Offset</c> = <paramref name="start"/>
+    /// and <c>Limit</c> = <paramref name="count"/> — the <paramref name="count"/> live rows beginning at the
+    /// <paramref name="start"/>-th live row. A thin convenience over the windowed query: <em>logical</em>, not
+    /// stored-index, so deleted rows are skipped (unlike <see cref="GetRow"/>). <c>start</c> at or after the last live
+    /// row gives a valid empty stream, and <c>count</c> is clamped to the rows available. The same semantics on every
+    /// surface.</summary>
     public static byte[] GetRows(this JazminReader reader, long start, long count)
     {
         ArgumentNullException.ThrowIfNull(reader);
         if (start < 0) throw new JazminValidationException("start must be a whole number that is not negative");
         if (count < 0) throw new JazminValidationException("count must be a whole number that is not negative");
-        var total = reader.RowCount;
-        var from = Math.Min(start, total);
-        var take = Math.Min(count, total - from);
-        return Window(reader, from, take);
+        return reader.ToArrowIpc(null, new JazminQueryOptions { Offset = start, Limit = count });
     }
 
     /// <summary>The columns a table would have for the rows of an Arrow stream, taken from its schema (mirrors C's
@@ -98,23 +103,6 @@ public static class JazminArrow
         if (options?.Select is not { } select) return reader.Columns;
         return select.Select(name => reader.Columns.FirstOrDefault(c => c.Name == name)
             ?? throw new JazminValidationException($"Unknown column '{name}'")).ToList();
-    }
-
-    /// <summary>A window of rows read by their stored number (a seek into the columnar storage, not a scan from 0).</summary>
-    private static byte[] Window(JazminReader reader, long start, long count)
-    {
-        var columns = reader.Columns;
-        using var stream = new MemoryStream();
-        IEnumerable<object?[]> Rows()
-        {
-            for (var i = start; i < start + count; i++)
-            {
-                var row = reader.Get(i);
-                yield return ArrowConvert.ToArrowRow(columns, col => row.TryGetValue(col.Name, out var v) ? v : null);
-            }
-        }
-        WriteStream(columns, Rows(), stream);
-        return stream.ToArray();
     }
 
     /// <summary>The fewest rows of a record batch, but for the last one, so one chunk's rows are in memory at a time.</summary>

@@ -2294,10 +2294,11 @@ byte[] ipc = reader.ToArrowIpc(JazminFilter.Eq("country", "ZA"), new() { Select 
 var (columns, rows) = JazminArrow.ReadRows(ipc);
 IReadOnlyList<JazminColumn> fromSchema = JazminArrow.ArrowColumns(ipc);   // column discovery only
 
-// A seekable, windowed cursor: one row, or up to count rows from a stored index (a seek, not a scan).
+// GetRow(row) is the stored-index single-row primitive (it throws on an out-of-range or deleted index).
 byte[] one = reader.GetRow(42);
-byte[] page = reader.GetRows(start: 1000, count: 100);   // start past the end → an empty stream; count is clamped
-// GetRows(n, 1) is byte-identical to GetRow(n), on every language.
+// GetRows is a live-row window — a convenience over the windowed query (the count live rows from the start-th live
+// row, as ToArrowIpc with Offset/Limit). Logical, not stored-index: deleted rows are skipped.
+byte[] page = reader.GetRows(start: 1000, count: 100);   // start past the last live row → an empty stream; count is clamped
 
 // Write an Arrow stream's rows into a new file, or into an append/update's Insert.
 using var writer = JazminWriter.Create("copy.jzm", JazminArrow.ArrowColumns(ipc));

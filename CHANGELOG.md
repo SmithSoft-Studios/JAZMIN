@@ -506,10 +506,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   Rust core produces — so the package stays **dependency-free** (`Jazmin.csproj` keeps zero `PackageReference`s). New
   on `JazminReader`: `ToArrowIpc(filter, options, masked, revealMasked, revealOnly)` (a query's rows as an Arrow IPC
   stream, with the same filter/`Select`/`Offset`/`Limit`/`Reverse` and masked-view controls as `Find`/`ExportView`;
-  equivalent to Python's `to_arrow_ipc`), `GetRow(row)` (one row as a one-row stream) and `GetRows(start, count)` (a
-  seekable, windowed cursor — up to `count` rows from a stored index, `start` past the end giving a valid empty stream,
-  `count` clamped; `GetRows(n, 1)` is byte-identical to `GetRow(n)`, a fixed cross-surface contract a sibling core/C
-  PR adds too). On `JazminArrow` (static): `ArrowColumns(ipc)` (column discovery from a schema, like C's
+  equivalent to Python's `to_arrow_ipc`), `GetRow(row)` (one row by its **stored** index as a one-row stream, the
+  stored-index single-row primitive; throws on an out-of-range or deleted index) and `GetRows(start, count)` (a
+  **live-row window** — a thin convenience over the windowed query: the same rows as `ToArrowIpc` with `Offset = start`
+  and `Limit = count`, so logical, not stored-index, and deleted rows are skipped; `start` past the last live row gives
+  a valid empty stream and `count` is clamped. The same logical contract on every surface; a sibling core/C PR adds the
+  matching `get_rows`). On `JazminArrow` (static): `ArrowColumns(ipc)` (column discovery from a schema, like C's
   `jazmin_arrow_columns`) and `ReadRows(ipc, columns?)` (an Arrow stream's rows as a table's rows, for a writer or an
   append/update's `Insert`); on `JazminWriter`: `WriteArrow(ipc)`. The Arrow bytes are the Apache Arrow columnar
   format (version 1, metadata version 5), the same the core, Python and C libraries read and write, with

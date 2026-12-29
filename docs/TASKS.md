@@ -53,10 +53,10 @@ block), a quick-verify mode **(done on every surface**: `Reader::verify_quick` /
 below); and **#569** page/report/PDF helpers for Python/.NET. **.NET Arrow interop done** (was 🔶): the main `Jazmin`
 package now reads and writes Apache Arrow IPC itself (`ToArrowIpc`, `GetRow`, `GetRows`, `ArrowColumns`, `ReadRows`,
 `WriteArrow`), hand-rolling the format to stay dependency-free, with an optional `Jazmin.Arrow` package for
-Apache.Arrow object conversions (mirrors Python's `pyarrow` extra). This introduces the **`GetRows(start, count)`**
-seekable/windowed cursor as a fixed cross-surface contract (`GetRows(n, 1)` byte-identical to `GetRow(n)`, `start`
-past the end an empty stream, `count` clamped); a sibling core/C PR adds the same, and Java's J-12 cursor then matches
-it.
+Apache.Arrow object conversions (mirrors Python's `pyarrow` extra). `GetRows(start, count)` is a **live-row window** —
+a thin convenience over the windowed query (the same rows as `ToArrowIpc`/`find` with `Offset`/`Limit`, logical and so
+skipping deleted rows), while `GetRow(row)` stays the stored-index single-row primitive. A sibling core/C PR (#641)
+adds the same logical `get_rows` contract, and Java's J-12 cursor then matches it.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
 
