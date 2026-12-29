@@ -105,7 +105,8 @@ viewer.
 - **TypeScript:** [`js/examples/typescript`](../js/examples/typescript).
 - **Java (reading):** [`java/examples/Quickstart.java`](../java/examples/Quickstart.java): a file described,
   counted, exported as JSON (and that shape's output described as a JSON Schema, `reader.shapeSchema`) and read as an
-  Arrow stream; the whole file checked and a plain file checked quickly (`reader.verify(true)`, USER-GUIDE 17.6); an
+  Arrow stream, with a windowed live-row read by position (`reader.getRows(start, count)`, shown to equal the same
+  windowed `query(offset, limit)`, USER-GUIDE 29); the whole file checked and a plain file checked quickly (`reader.verify(true)`, USER-GUIDE 17.6); an
   encrypted file with stored files, a stored file read whole (`readFile`) and a multi-block one streamed block by
   block (`reader.openFile("docs/za.bin")`, a `java.io.InputStream`, about one block in memory at a time, the blocks
   joining back to `readFile`, USER-GUIDE 19); a file opened from an `InputStream` with a wipeable `char[]` key

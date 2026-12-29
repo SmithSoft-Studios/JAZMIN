@@ -7950,6 +7950,17 @@ try (JazminReader reader = Jazmin.open(Path.of("people.jzm"), OpenOptions.key("j
   to fit in memory. For rows without an Arrow library, `export` gives them as JSON or XML text in the shape you ask
   for (section 21), and `shapeSchema(shape)` / `savedShapeSchema(name)` describe that output as a JSON Schema without
   reading a row (section 21.4).
+- For random access there are two reads, and they are **not** interchangeable:
+  - `getRows(start, count)` (and `getRows(table, start, count)`) reads a **window of live rows** — the `count` rows
+    from the `start`-th live row — as one Arrow IPC stream (`byte[]`). It is **logical**: deleted rows are not
+    counted and not returned, so it is byte-for-byte the same as draining a windowed query,
+    `query(new Query().table(table).offset(start).limit(count))`. Use it to page a data grid by position. A `start`
+    at or past the last live row gives an empty stream; `count` is clamped to the rows left, so it never overruns;
+    `count` of 0 gives an empty stream.
+  - `getRow(row)` (and `getRow(table, row)`) reads **one row by its stored index** as a one-row Arrow IPC stream. It
+    is the stored-index primitive and errors on a deleted or out-of-range stored row. After a delete, stored indexes
+    and live positions differ: `getRow(1)` still names the second physical row (which may be deleted), while
+    `getRows(1, 1)` names the second row a query would see. This mirrors .NET's `GetRows`/`GetRow` (section 11.3).
 - `readFile(path)` gives a whole stored file at once; `openFile(path)` returns a `java.io.InputStream` that decodes
   one block at a time, so a large file is never whole in memory (`try (InputStream f = reader.openFile("docs/terms.pdf"))
   { f.transferTo(out); }`). The blocks join back to exactly what `readFile` gives, and the file's SHA-256 is checked

@@ -534,6 +534,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `Jazmin.Playwright`) references the `Apache.Arrow` NuGet and adds object conversions over this raw surface —
   `ToArrow`/`ToArrowBatches` → `Apache.Arrow.Table`/`RecordBatch`, `FromArrow(table/batch)` → rows, and
   `WriteArrow(table/batch)` — mirroring Python's optional `pyarrow` extra; the main package works fully without it.
+- **Java: a positioned window of live rows (`JazminReader.getRows`), binding the core's `jazmin_get_rows` (IO only, no
+  format change).** `getRows(String table, long start, long count)` and the first-table overload `getRows(long start,
+  long count)` return the `count` **live** rows starting at the `start`-th live row as one Arrow IPC stream, bound over
+  the C ABI's `jazmin_get_rows` through Panama next to the existing `getRow`. It is a thin convenience over a windowed
+  query: byte-for-byte identical to draining `query(new Query().table(table).offset(start).limit(count))` into one IPC
+  stream, so these are **logical (live-row)** positions and deleted rows are skipped — unlike `getRow(row)`, which stays
+  the **stored-index** single-row primitive and errors on a deleted or out-of-range stored index; the two are not
+  interchangeable. A `start` at or past the live-row count gives a valid empty stream, `count` is clamped to the live
+  rows from `start` on (never an overrun error), and `count == 0` gives an empty stream; a negative `start` or `count`
+  is refused. Additive — `getRow`, `query` and the other methods are unchanged. The same logical contract as the core,
+  C, Python and .NET surfaces.
 
 ### Changed
 - **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before
