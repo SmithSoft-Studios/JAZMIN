@@ -152,18 +152,64 @@ func (r *Reader) Count() (int64, error) {
 
 // CountTable is the number of rows in a named table (the first when name is "").
 func (r *Reader) CountTable(name string) (int64, error) {
+	return r.CountWhere(NewQuery().Table(name))
+}
+
+// CountWhere is the number of rows a query's table and filter select (select, offset and limit do not affect a
+// count). A nil query counts every row of the first table.
+func (r *Reader) CountWhere(q *Query) (int64, error) {
 	if r.handle == 0 {
 		return 0, errClosed
+	}
+	if q == nil {
+		q = NewQuery()
 	}
 	cs := &cstrings{}
 	var out uint64
 	var errPtr uintptr
-	status := r.n.count(r.handle, cs.opt(name, name != ""), nil, &out, &errPtr)
+	filter := string(q.filter)
+	status := r.n.count(r.handle, cs.opt(q.tableName, q.tableName != ""), cs.opt(filter, len(q.filter) > 0), &out, &errPtr)
 	cs.keepAlive()
 	if err := r.n.check(status, errPtr); err != nil {
 		return 0, err
 	}
 	return int64(out), nil
+}
+
+// GetRow reads one row by its stored number (from 0), as an Arrow IPC stream of that one row. It fails on a deleted
+// row (jazmin_get_row); for a row by its logical position, use Query with Offset and Limit instead.
+func (r *Reader) GetRow(table string, row int64) (*RowStream, error) {
+	if r.handle == 0 {
+		return nil, errClosed
+	}
+	cs := &cstrings{}
+	var buf cBuffer
+	var errPtr uintptr
+	status := r.n.getRow(r.handle, cs.opt(table, table != ""), uint64(row), &buf, &errPtr)
+	cs.keepAlive()
+	if err := r.n.check(status, errPtr); err != nil {
+		return nil, err
+	}
+	return newStaticStream(r.n.takeBytes(&buf)), nil
+}
+
+// Verify reads and checks every part of the file and reports what was checked (jazmin_verify's JSON: "checkedBy" and
+// the rest). A file that was changed or damaged fails with ErrFormat.
+func (r *Reader) Verify() (map[string]any, error) {
+	if r.handle == 0 {
+		return nil, errClosed
+	}
+	var buf cBuffer
+	var errPtr uintptr
+	status := r.n.verify(r.handle, &buf, &errPtr)
+	if err := r.n.check(status, errPtr); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(r.n.takeBytes(&buf), &out); err != nil {
+		return nil, &Error{Code: statusInternal, Message: "jazmin: the verify result was not valid JSON: " + err.Error()}
+	}
+	return out, nil
 }
 
 // FileDescription is what the "file" view of jazmin_describe reports. Members the file has nothing to say about are
