@@ -161,8 +161,10 @@ final class Native {
     static final class Transactions {
         static final MethodHandle BEGIN_APPEND = status("jazmin_begin_append", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
         static final MethodHandle ROWS = status("jazmin_transaction_rows", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+        static final MethodHandle JSON = status("jazmin_transaction_json", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
         static final MethodHandle DELETE = status("jazmin_transaction_delete", ADDRESS, ADDRESS, ADDRESS);
         static final MethodHandle COMMIT = status("jazmin_transaction_commit", ADDRESS, ADDRESS);
+        static final MethodHandle COMMIT_SPLITTING = status("jazmin_transaction_commit_splitting", ADDRESS, ADDRESS, ADDRESS);
         static final MethodHandle ROLLBACK = status("jazmin_transaction_rollback", ADDRESS);
         static final MethodHandle FREE = function("jazmin_transaction_free", FunctionDescriptor.ofVoid(ADDRESS));
 

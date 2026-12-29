@@ -103,6 +103,28 @@ numbers: their releases are under "Python package" and "Java library" headings.
   change: a committed batch is byte-for-byte a single `Jazmin.append` of the merged rows (held against a byte-equality
   test through the built library); no new format member, no spec text and no crypto change. Additive: `JazminWriter`,
   `Jazmin.append` and the existing classes are unchanged. The concurrent group writer is still to come (docs/TASKS.md).
+- **Java: the concurrent group writer (group commit).** The Java binding reaches parity with the JavaScript and .NET
+  `openWriter`. `Jazmin.openWriter(path[, AppendOptions][, Duration maxDelay, int maxRows])` returns a
+  `JazminAppendWriter` (`AutoCloseable`) whose `insert(rows)`, `upsert(rows)` and `delete(filter)` each return a
+  `CompletableFuture<Written>` of the result of the append that wrote that call. A background thread drains a queue:
+  a batch starts as soon as the writer is idle (or `maxDelay` after its first call) and takes queued calls up to
+  `maxRows` rows (default 10,000), so many callers get far more rows per second than one append a call. `flush()`
+  writes what is waiting now; `close()` writes it and then refuses further calls. Calls are written in call order; a
+  call that would see a row an earlier call adds (a clash) starts a new append (split); a batch that fails with a
+  validation error is retried in halves so the call at fault fails alone and the others are written, while any other
+  error fails the whole batch. Options that every batch would write again (`metadata`, `removeFiles`, `grant`,
+  `columns`) and a `delete` given as an option are refused when the writer opens. Rows are given as column-to-value
+  maps (as the JavaScript and .NET writers take row objects), not as the Arrow streams `JazminTransaction` takes. It
+  is safe for use from many threads at once. Parity, not a format change: each batch is a normal append, byte-for-byte
+  a single `Jazmin.append` of the same calls (held against a byte-equality test). Built over the core's split-mode
+  engine, reached from Java through a new **additive** C ABI function, `jazmin_transaction_commit_splitting`
+  (below) — no crypto change, no spec text, no new format member.
+- **C interface: `jazmin_transaction_commit_splitting`, a split-mode commit primitive.** A new **additive** ABI
+  function `jazmin_transaction_commit_splitting(txn, size_t *taken_out, jazmin_buffer *result_out, jazmin_error
+  **error)` writes a transaction's calls as one append in split mode: on a clash it writes the calls before the first
+  clashing call (instead of refusing the whole batch, as `jazmin_transaction_commit` does) and reports through
+  `*taken_out` how many were written — the primitive the Java group writer builds on. C itself gains no group writer.
+  The existing `jazmin_transaction_commit` is unchanged, the ABI version is unchanged, and the header is regenerated.
 - **Java ergonomics: `open(InputStream)` and wipeable `char[]` secrets (roadmap Tier-2 item 9).** The Java binding
   adds `Jazmin.open(InputStream)` and `Jazmin.open(InputStream, OpenOptions)`, which read the stream fully into memory
   and open it as `open(byte[], options)` does (the stream is read to its end but not closed); prefer `open(Path, ...)`

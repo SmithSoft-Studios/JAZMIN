@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import za.co.smithsoft.jazmin.AccessGrant;
 import za.co.smithsoft.jazmin.AppendOptions;
@@ -19,6 +20,7 @@ import za.co.smithsoft.jazmin.Filter;
 import za.co.smithsoft.jazmin.Grant;
 import za.co.smithsoft.jazmin.GroupPage;
 import za.co.smithsoft.jazmin.Jazmin;
+import za.co.smithsoft.jazmin.JazminAppendWriter;
 import za.co.smithsoft.jazmin.JazminException;
 import za.co.smithsoft.jazmin.JazminKeyException;
 import za.co.smithsoft.jazmin.JazminReader;
@@ -88,6 +90,21 @@ public final class Write {
                         + " deleted, " + done.rowCount() + " rows");
             }
             Files.deleteIfExists(tx);
+
+            // 2c. The group writer: many callers' calls merged into as few appends as it can (group commit). Each call
+            //     returns a CompletableFuture of the result of the append that wrote it, shared by its batch; rows are
+            //     given as column-to-value maps. Here on a small plain file made from CSV, with known columns.
+            Path group = folder.resolve("group-writer.jzm");
+            try (JazminWriter writer = Jazmin.create(group, new CreateOptions().columns(List.of(ColumnSpec.of("id", "int"), ColumnSpec.of("name", "string"))))) {
+                writer.csv("id,name\n1,Ann\n2,Ben\n".getBytes(StandardCharsets.UTF_8)).finish();
+            }
+            try (JazminAppendWriter writer = Jazmin.openWriter(group, new AppendOptions().keyColumns("id"))) {
+                CompletableFuture<Written> added = writer.insert(List.of(Map.of("id", 3L, "name", "Cat"), Map.of("id", 4L, "name", "Dee")));
+                CompletableFuture<Written> changed = writer.upsert(List.of(Map.of("id", 1L, "name", "Ann II")));
+                System.out.println("2c. Group writer: " + added.get().table("").inserted() + " inserted, " + changed.get().table("").updated()
+                        + " updated; " + changed.get().table("").rowCount() + " rows now");
+            }
+            Files.deleteIfExists(group);
         }
 
         // 3. An update: the file written again with changes. Rows deleted, a value set, and an index added.

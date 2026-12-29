@@ -43,7 +43,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Update (full editing surface) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Append (insert/upsert/delete/grow/files/grant) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Progress / cancel on long writes** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Transactions / group-commit** | ✅ | ✅ | 🔶 | 🔶 | 🔶 | 🔶 |
+| **Transactions / group-commit** | ✅ | ✅ | 🔶 | 🔶 | 🔶 | ✅ |
 | &nbsp;&nbsp;↳ batched-append engine + transactions (no group writer) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Change files (+limits, read-back, dry run) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Shared write (grants/expiry/online/masks/files/shapes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |

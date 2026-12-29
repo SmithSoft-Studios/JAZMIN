@@ -1,7 +1,10 @@
 # Batch writes and transactions: several calls as one append
 
-Status: **built** in JavaScript and .NET (GitHub #275), and in the Rust core (transactions and the batched-append
-engine; the concurrent group writer is still per-binding — see the end of this note). No change to the file format.
+Status: **built** in JavaScript and .NET (GitHub #275), in the Rust core (transactions and the batched-append
+engine), and as transactions in Python, C and Java. The concurrent group writer is per-binding (see the end of this
+note): JavaScript, .NET and now **Java** have it. The Java writer reaches the core's split-mode engine through an
+additive C ABI function, `jazmin_transaction_commit_splitting` (a split-mode commit reporting a `taken` count); C
+exposes that primitive for Java but has no group writer of its own. No change to the file format.
 
 ## Why
 

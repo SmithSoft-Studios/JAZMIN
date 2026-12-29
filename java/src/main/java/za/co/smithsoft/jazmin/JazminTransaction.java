@@ -108,6 +108,59 @@ public final class JazminTransaction implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Adds a call with rows as JSON text (spec 10.1), whole in one call. For the group writer ({@link JazminAppendWriter}),
+     * whose calls carry column-to-value rows rather than Arrow streams; package-private.
+     */
+    synchronized JazminTransaction jsonRows(String table, String how, byte[] json) throws IOException {
+        Objects.requireNonNull(json, "json");
+        MemorySegment transaction = open();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment data = arena.allocate(Math.max(1, json.length));
+            if (json.length > 0) {
+                MemorySegment.copy(json, 0, data, ValueLayout.JAVA_BYTE, 0, json.length);
+            }
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Transactions.JSON.invokeExact(transaction, Native.text(arena, table), Native.text(arena, how),
+                        MemorySegment.NULL, data, (long) json.length, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+        }
+        return this;
+    }
+
+    /** What a split commit did: the append's result, and how many of the collected calls it wrote (the taken prefix). */
+    record Split(Written written, int taken) {
+    }
+
+    /**
+     * Writes the collected calls as one append in split mode (for the group writer): on a clash the calls before the
+     * first clashing call are written and {@link Split#taken()} says how many (1 or more); the rest are not written. The
+     * file's lock is taken and given back here. Either way the transaction ends and refuses further calls.
+     *
+     * @return the append's result and how many of the collected calls it wrote (the taken prefix)
+     */
+    synchronized Split commitSplitting() throws IOException {
+        MemorySegment transaction = open();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment taken = arena.allocate(ValueLayout.JAVA_LONG); // size_t; zeroed by the arena
+            MemorySegment out = Native.bufferPlace(arena);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Transactions.COMMIT_SPLITTING.invokeExact(transaction, taken, out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            }
+            Native.check(status, error);
+            return new Split(Written.from(Native.takenText(out)), (int) taken.get(ValueLayout.JAVA_LONG, 0));
+        }
+    }
+
     /** Adds a call that deletes the rows a filter matches (spec 9), from the first table. */
     public JazminTransaction delete(Filter filter) throws IOException {
         return delete(null, filter);
