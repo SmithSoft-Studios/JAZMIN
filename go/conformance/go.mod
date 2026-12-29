@@ -6,11 +6,11 @@ go 1.22.7
 
 require (
 	github.com/apache/arrow-go/v18 v18.1.0
+	github.com/ebitengine/purego v0.8.4
 	go.smithsoft.co.za/jazmin v0.0.0
 )
 
 require (
-	github.com/ebitengine/purego v0.8.4 // indirect
 	github.com/goccy/go-json v0.10.4 // indirect
 	github.com/google/flatbuffers v24.12.23+incompatible // indirect
 	github.com/klauspost/compress v1.17.11 // indirect

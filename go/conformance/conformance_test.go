@@ -29,9 +29,8 @@ import (
 // spec is the spec/ directory, relative to this module (go/conformance).
 var spec = filepath.Join("..", "..", "spec")
 
-// readingLevels are the levels this runner covers so far. signed needs the test-only publisher roots and comes in a
-// later change.
-var readingLevels = []string{"plain", "query", "encrypted", "shared", "files", "merged"}
+// readingLevels are every reading level of the conformance suite.
+var readingLevels = []string{"plain", "query", "encrypted", "shared", "files", "signed", "merged"}
 
 // TestConformance runs every case of the covered reading levels, each file opened by its path.
 func TestConformance(t *testing.T) {
@@ -177,6 +176,21 @@ func runCase(t *testing.T, fixture string, c aCase) {
 	}
 
 	wantErr, hasErr := c.expect["error"].(string)
+
+	// verify-publisher asks who signed a file (an unsigned, a bad or a damaged file is an answer, not an error), so it
+	// takes a path and needs no open reader. It uses the test-only roots the case names.
+	if op == "verify-publisher" {
+		got, err := verifyPublisherOp(c, path)
+		if hasErr {
+			requireKind(t, fixture, err, wantErr)
+			return
+		}
+		if err != nil {
+			t.Fatalf("[%s] verify-publisher: %v", fixture, err)
+		}
+		equal(t, fixture, got, c.expect)
+		return
+	}
 
 	reader, err := jazmin.Open(path, openOptions(c.open)...)
 	if err != nil {
