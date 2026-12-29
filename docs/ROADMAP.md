@@ -59,7 +59,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Saved shapes (write / list / use by name) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Arrow interop | — | ✅ | ✅ | ✅ | ✅ | 🔶 |
+| Arrow interop | — | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Reader refresh / changed / cache** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | — Host-specific — | | | | | | |
 | Page / server / PDF-render helpers (#569) | ✅ | 🔶 | — | ❌ | — | — |
@@ -118,11 +118,11 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    windowed read by position is now built in the core and C — `Table::arrow_rows(start, count)` /
    `jazmin_get_rows(reader, table, start, count, …)`, a thin convenience over a query with an `offset` and a `limit`
    (live-row positions, the same bytes; **not** a generalization of the stored-index `arrow_row` / `jazmin_get_row`,
-   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. The Python, Java (J-12
-   `getRows`) and .NET bindings add `get_rows(table, start, count)` on it next (see docs/TASKS.md); the Arrow interop
-   row stays as it is until they do. **Python now has it:** `Reader.get_rows(start=, count=)`, a thin convenience over
-   `to_arrow_ipc(offset, limit)` with the same live-row semantics (Python's reader is bound to one table, so it takes
-   no table argument). Python's Arrow interop cell was already ✅; this is naming/API consistency, not a new capability.
+   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. Every binding now has
+   the convenience — core `Table::arrow_rows`, C `jazmin_get_rows`, .NET `GetRows(start, count)`, Java
+   `getRows(table, start, count)` (J-12) and Python `Reader.get_rows(start=, count=)` (bound to one table, so no table
+   argument) — all a thin convenience over a windowed query with the same live-row semantics; the Arrow interop row is
+   now ✅ across the board.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

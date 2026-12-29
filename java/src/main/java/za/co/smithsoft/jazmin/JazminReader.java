@@ -236,6 +236,48 @@ public final class JazminReader implements AutoCloseable {
         });
     }
 
+    /**
+     * A window of the first table's live rows as a whole Arrow IPC stream: the {@code count} rows starting at the
+     * {@code start}-th live row. See {@link #getRows(String, long, long)}.
+     */
+    public byte[] getRows(long start, long count) throws IOException {
+        return getRows(null, start, count);
+    }
+
+    /**
+     * A window of a table's live rows as a whole Arrow IPC stream: the {@code count} rows starting at the
+     * {@code start}-th live row (from 0). This is a convenience for reading a page of rows by its position and is
+     * identical, byte for byte, to draining a windowed {@link #query(Query) query} of
+     * {@code new Query().table(table).offset(start).limit(count)} into one IPC stream.
+     *
+     * <p><b>These are LOGICAL (live-row) positions, not stored-row numbers.</b> Deleted rows are not counted and not
+     * returned, exactly as a query's {@code offset} and {@code limit} skip them. This is the key difference from
+     * {@link #getRow(String, long)}, which takes a STORED row number and errors on a deleted or out-of-range stored
+     * index. The two are <em>not</em> interchangeable: {@code getRows} addresses the live rows a query sees, while
+     * {@code getRow} addresses a single physical row by its stored position.
+     *
+     * <p>The window is forgiving at its edges: a {@code start} at or past the live-row count gives a valid empty
+     * stream (the schema, no rows); {@code count} is clamped to the live rows from {@code start} on, so it never
+     * fails on an overrun; and {@code count} 0 gives an empty stream. The {@code table} may be null for the first.
+     *
+     * @param start the live-row position to start at, from 0
+     * @param count how many live rows to return, clamped to those available
+     * @throws JazminValidationException if {@code start} or {@code count} is negative
+     */
+    public byte[] getRows(String table, long start, long count) throws IOException {
+        if (start < 0) {
+            throw new JazminValidationException("A start is 0 or more");
+        }
+        if (count < 0) {
+            throw new JazminValidationException("A count is 0 or more");
+        }
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.GET_ROWS.invokeExact(reader, Native.text(arena, table), start, count, out, error), error);
+            return Native.taken(out);
+        });
+    }
+
     /** Runs an export shape, given as JSON text, over the first table's rows, and gives its JSON. */
     public String export(String shape) throws IOException {
         return export(shape, null);

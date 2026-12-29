@@ -3,6 +3,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -64,6 +65,17 @@ public final class Quickstart {
                 }
             }
             System.out.println("5. 100 rows of two columns are an Arrow stream of " + bytes + " bytes");
+
+            // A window of live rows by position: getRows(start, count) is a convenience for a query with an offset
+            // and a limit, and gives exactly its bytes (logical live-row positions, so deleted rows are skipped).
+            byte[] window = reader.getRows(10, 5);
+            byte[] sameByQuery;
+            try (RowStream rows = reader.query(new Query().offset(10).limit(5))) {
+                sameByQuery = rows.readAllBytes();
+            }
+            System.out.println("5b. getRows(10, 5) is a windowed query (" + window.length + " bytes), "
+                    + "same as query offset/limit: " + Arrays.equals(window, sameByQuery));
+
             System.out.println("6. The whole file checks out: " + reader.verify().checkedBy());
             // A quick check of a plain file: each section's checksum and envelope, without decompressing it.
             System.out.println("   quick check agrees: " + reader.verify(true).equals(reader.verify()));
