@@ -111,7 +111,8 @@ viewer.
   (`Jazmin.open(stream, OpenOptions.key(char[]))`, the array zeroed once it is opened, USER-GUIDE 29); who published a
   file; masked columns as stored and each as one column (USER-GUIDE 29). CI runs it on Linux, Windows and macOS.
 - **Java (writing):** [`java/examples/Write.java`](../java/examples/Write.java): a shared file written from the rows
-  of another, appended to, updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
+  of another, appended to, committed to as a transaction (several calls as one append: `Jazmin.beginAppend` →
+  `JazminTransaction.insert`/`delete`/`commit`, USER-GUIDE 29), updated (its step 3 reports the rewrite's progress through `JazminWriter.onProgress`, which
   also stops the write when its listener throws, USER-GUIDE 16), changed by a change file that a key sends and the owner applies, and asked who it is shared with; its last
   step but one writes the owner's rows as CSV text and makes a new file from that text, and its last gives the file a new
   owner key and Bob a new access key (USER-GUIDE 29); its last step stores a file with per-group actions and a page in a

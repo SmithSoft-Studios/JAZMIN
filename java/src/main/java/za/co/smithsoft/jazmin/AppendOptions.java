@@ -19,6 +19,7 @@ public final class AppendOptions extends WriteOptions<AppendOptions> {
     private List<String> removeFiles;
     private final List<Grant> grants = new ArrayList<>();
     private List<ColumnSpec> columns;
+    private Long now;
 
     public AppendOptions() {
     }
@@ -59,6 +60,17 @@ public final class AppendOptions extends WriteOptions<AppendOptions> {
         return this;
     }
 
+    /**
+     * The append's time, in place of the clock: the version's modified time, and the moment a key's expiry is measured
+     * against. Set it to write a reproducible file — two appends of the same rows at the same time write the same bytes
+     * — as the JavaScript and .NET {@code now} option does. It applies to an append ({@link Jazmin#append}) and to a
+     * transaction ({@link Jazmin#beginAppend}).
+     */
+    public AppendOptions now(java.time.Instant now) {
+        this.now = now == null ? null : now.toEpochMilli();
+        return this;
+    }
+
     @Override
     Map<String, Object> members(SecretSet secrets) {
         Map<String, Object> members = new LinkedHashMap<>();
@@ -79,6 +91,9 @@ public final class AppendOptions extends WriteOptions<AppendOptions> {
         }
         if (columns != null) {
             members.put("columns", ColumnSpec.all(columns));
+        }
+        if (now != null) {
+            members.put("now", now);
         }
         shared(members);
         return members;

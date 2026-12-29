@@ -366,6 +366,52 @@ public final class Jazmin {
         return started(Native.APPEND, path, options == null ? new AppendOptions() : options, false);
     }
 
+    /** Starts a transaction on the file at a path, with no options: see {@link #beginAppend(Path, AppendOptions)}. */
+    public static JazminTransaction beginAppend(Path path) throws IOException {
+        return beginAppend(path, null);
+    }
+
+    /**
+     * Starts a transaction: several calls ({@link JazminTransaction#insert}, {@link JazminTransaction#upsert},
+     * {@link JazminTransaction#delete}) collected in memory and written by {@link JazminTransaction#commit} as one
+     * append, all of them or none. Unlike {@link #append}, this opens no file and takes no lock here: the file is
+     * opened and its lock taken only by {@code commit}, so another writer may work on the file until then. A committed
+     * batch is byte-for-byte the file a single {@link #append} of the merged rows writes — parity, not a format change.
+     *
+     * <p>{@code options} are {@link #append}'s that apply to the whole append (key, password, keyColumns, table,
+     * metadata, grants, columns, now, codec, level, chunkRows, chunkBytes); the rows to insert, upsert and delete come
+     * through the transaction's calls, so a {@code delete} given as an option is refused (it is a call of its own).
+     */
+    public static JazminTransaction beginAppend(Path path, AppendOptions given) throws IOException {
+        java.util.Objects.requireNonNull(path, "path");
+        AppendOptions options = given == null ? new AppendOptions() : given;
+        SecretSet named = new SecretSet();
+        java.util.Map<String, Object> members = options.members(named);
+        String json = members.isEmpty() ? null : Json.write(members);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment secrets = named.make(arena);
+            MemorySegment key = options.key.toNative(arena);
+            MemorySegment password = options.password.toNative(arena);
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            out.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+            MemorySegment error = Native.errorPlace(arena);
+            int status;
+            try {
+                status = (int) Native.Transactions.BEGIN_APPEND.invokeExact(Native.text(arena, path.toString()), key, password, secrets,
+                        Native.text(arena, json), out, error);
+            } catch (Throwable failed) {
+                throw Native.unexpected(failed);
+            } finally {
+                Native.wipe(key, password);
+                options.key.wipe();
+                options.password.wipe();
+                SecretSet.free(secrets);
+            }
+            Native.check(status, error);
+            return new JazminTransaction(out.get(ValueLayout.ADDRESS, 0));
+        }
+    }
+
     /** Starts an update: the file at a path written again, with changes. Its lock is held as for an append. */
     public static JazminWriter update(Path path, UpdateOptions options) throws IOException {
         return started(Native.UPDATE, path, options == null ? new UpdateOptions() : options, false);
