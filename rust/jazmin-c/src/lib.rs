@@ -874,6 +874,28 @@ pub unsafe extern "C" fn jazmin_shape_schema(
     }
 }
 
+/// A JSON Schema (draft 2020-12) describing one row of a table from its columns (spec 5.4), as JSON text. table may be
+/// NULL for the first table. A property per column, nested lists and objects walked, every non-nullable column in
+/// "required", and a nullable column (or a float, which is null when not finite) with null added to its type. Derived
+/// from the columns the key sees: no row is read and no shape is checked, so it cannot fail for the schema itself. It
+/// is the same schema in every JAZMIN library. Freed by jazmin_buffer_free.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_json_schema(
+    reader: *const jazmin_reader,
+    table: *const c_char,
+    out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            let give = place(out, EMPTY)?;
+            let schema = open(reader)?.table(text_or_none("table", table)?)?.json_schema();
+            give(buffer(schema.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// The JSON Schema (draft 2020-12) of a shape saved in the file, by its name (spec 6.8): see jazmin_shape_schema. The
 /// shape reads the table it was saved for. A name that is not among the shapes this key can see (jazmin_describe's
 /// "shapes") is JAZMIN_VALIDATION. Freed by jazmin_buffer_free.

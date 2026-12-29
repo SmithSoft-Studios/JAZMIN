@@ -331,6 +331,21 @@ public final class JazminReader implements AutoCloseable {
         });
     }
 
+    /**
+     * A JSON Schema (draft 2020-12) describing one row of a table from its columns (spec 5.4), as JSON values. The
+     * {@code table} names a table ({@code null} for the first). A property per column, nested lists and objects walked,
+     * every non-nullable column in {@code required}, and a nullable column (or a float, which is null when not finite)
+     * with null added to its type. Derived from the columns the key sees: no row is read and no shape is checked. It is
+     * the same schema in every JAZMIN library.
+     */
+    public Map<String, Object> jsonSchema(String table) throws IOException {
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.JSON_SCHEMA.invokeExact(reader, Native.text(arena, table), out, error), error);
+            return Json.object(Json.parse(Native.takenText(out)));
+        });
+    }
+
     /** The JSON Schema (draft 2020-12) of a shape saved in the file, by its name (see {@link #shapes()} and {@link #shapeSchema}). */
     public Map<String, Object> savedShapeSchema(String name) throws IOException {
         java.util.Objects.requireNonNull(name, "name");

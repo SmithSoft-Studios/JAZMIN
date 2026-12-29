@@ -68,6 +68,7 @@ for name, arguments in {
     "jazmin_export": [POINTER, TEXT, TEXT, TEXT, OUT],
     "jazmin_shape_schema": [POINTER, TEXT, OUT],
     "jazmin_saved_shape_schema": [POINTER, TEXT, OUT],
+    "jazmin_json_schema": [POINTER, TEXT, OUT],
     "jazmin_read_file": [POINTER, TEXT, U64, U64, OUT],
     "jazmin_open_file": [POINTER, TEXT, ERROR],
     "jazmin_file_next": [POINTER, OUT],
@@ -1611,6 +1612,26 @@ def shape_schema():
     return wrong
 
 
+def json_schema():
+    """jazmin_json_schema (J-8): one row of a table as a JSON Schema (draft 2020-12), from the table's columns. Every
+    fixture in the shared golden spec/conformance/json-schema.json must give its named schema byte-for-byte, the same
+    text the core, JavaScript and .NET libraries give. A fixture not yet written (cross-writer) is skipped. The wrong."""
+    wrong = []
+    golden = read_json(SPEC / "conformance" / "json-schema.json")
+    schemas = golden["schemas"]
+    for entry in golden["fixtures"]:
+        path = SPEC / "fixtures" / entry["file"]
+        if not path.exists():
+            continue
+        table = entry.get("table")
+        where = f"{entry['file']}{f' (table {table})' if table else ''}"
+        with Reader(path, {}, from_memory=False) as reader:
+            schema = json.loads(given(lib.jazmin_json_schema, reader.handle, text(table)))
+        if schema != schemas[entry["schema"]]:
+            wrong.append(f"json schema of {where}: {short(schema)}, expected the golden '{entry['schema']}'")
+    return wrong
+
+
 def verify_quick():
     """jazmin_verify_quick (#626, roadmap item 8): a quick whole-file check that reads each section's CRC-32, envelope
     and codec without decompressing it. On a clean file it must give the very same Verified as jazmin_verify (same
@@ -1998,6 +2019,11 @@ def main():
 
     wrong = shape_schema()
     print(f"shape schema: the JSON Schema of a shape and of a saved shape, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = json_schema()
+    print(f"json schema: one row of a table as a JSON Schema, against the golden, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
 

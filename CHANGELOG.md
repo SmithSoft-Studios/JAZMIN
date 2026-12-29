@@ -7,6 +7,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Core, Python, C and Java: a table's rows as a JSON Schema in one call (`Table::json_schema()` (Rust core),
+  `reader.json_schema()` (Python), `jazmin_json_schema(reader, table, out, error)` (C), `JazminReader.jsonSchema(table)`
+  (Java)).** Ports Part 1 of J-8 from the JS/.NET reference to the four remaining surfaces: a JSON Schema (draft
+  2020-12) describing one row of a table — a property per visible column, nested list and object columns walked (spec
+  5.4), non-nullable columns in `required`, and null added to the type of a nullable column (and of a `float`, which is
+  null when not finite). Derived from `reader.columns`; no row is read and no shape is checked (infallible for the
+  schema itself). Every surface emits the **same schema byte-for-byte**, proved against the shared golden
+  `spec/conformance/json-schema.json`. **Additive parity port of derived metadata — no format or crypto change; nothing
+  is written to the `.jzm`.** Code generation (`--as cs|ts`) stays JavaScript-CLI-only (Part 2).
 - **JS: C# classes and TypeScript interfaces from a file (`jazmin schema file.jzm --as cs|ts`, and the library's
   `toCSharp` / `toTypeScript`).** Generates, from the table's columns (nested columns walked, spec 5.4), either C#
   classes for the .NET library's `Query<T>` / `DeserializeObject<T>` or TypeScript interfaces describing what `find()`
