@@ -1166,6 +1166,21 @@ var clean50 = JazminPageSettings.Check(JsonNode.Parse("""{ "format": "A4", "land
 Console.WriteLine($"50. portal.html ~{new FileInfo(portalHtmlPath).Length / 1024:0} KB; logo.bin range {range50.Status} ({range50.Headers["content-length"]} bytes); index.html {page50.Status} {(page50.Headers.ContainsKey("content-security-policy") ? "+policy" : "")}; settings {clean50.ToJsonString()}");
 // 50. portal.html ~483 KB; logo.bin range 206 (100 bytes); index.html 200 +policy; settings {"format":"A4","landscape":true}
 
+// --- 51. Typed multi-table one-shot write (USER-GUIDE section 23): several named tables of plain objects to one file
+// in a single call, the typed mirror of section 10's low-level writer. The dictionary's order is the table order; keys,
+// password and the other settings apply to the whole file. Like Python write(file, rows={...}) and JavaScript
+// write(target, {table: rows}).
+var directoryBytes = JazminConvert.SerializeObjects(new Dictionary<string, object>
+{
+    ["clients"] = new List<Client> { new() { ClientId = "C1", Name = "Acme" }, new() { ClientId = "C2", Name = "Bolt" } },
+    ["transactions"] = new List<Transaction> { new() { ClientId = "C1", Amount = 10.0 }, new() { ClientId = "C1", Amount = 5.0 }, new() { ClientId = "C2", Amount = 7.0 } },
+});
+using (var directoryReader = JazminReader.Open(directoryBytes))
+using (var directoryClients = directoryReader.OpenTable("clients"))
+using (var directoryTxns = directoryReader.OpenTable("transactions"))
+    Console.WriteLine($"51. One call wrote {string.Join(", ", directoryReader.Tables)}: {directoryClients.Rows<Client>().Count()} clients, {directoryTxns.Rows<Transaction>().Count()} transactions");
+// 51. One call wrote clients, transactions: 2 clients, 3 transactions
+
 Directory.Delete(dir, true);
 
 /// <summary>

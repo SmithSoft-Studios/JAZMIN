@@ -24,6 +24,22 @@ public static class JazminConvert
     }
 
     /// <summary>
+    /// Serializes several named tables into one JAZMIN file (spec 6.2). Each dictionary value is one table's rows,
+    /// mapped exactly as <see cref="SerializeObject"/> maps a single table: a typed collection
+    /// (<c>IEnumerable&lt;TRow&gt;</c>) or a single object, or untyped dictionary rows
+    /// (<c>IEnumerable&lt;IDictionary&lt;string, object?&gt;&gt;</c>, <c>JazminRow</c>, or a single dictionary as one
+    /// row). The dictionary's insertion order is the order the tables appear in the file. Keys, password and the other
+    /// file-wide settings apply to the whole file. Mirrors the other libraries' multi-table one-shot write
+    /// (Python <c>write(file, rows={...})</c>, JavaScript <c>write(target, {table: rows})</c>).
+    /// </summary>
+    public static byte[] SerializeObjects(IReadOnlyDictionary<string, object> tablesByName, JazminSerializerSettings? settings = null)
+    {
+        using var stream = new MemoryStream();
+        new JazminSerializer(settings).Serialize(stream, tablesByName);
+        return stream.ToArray();
+    }
+
+    /// <summary>
     /// Deserializes JAZMIN bytes. <typeparamref name="T"/> may be a collection
     /// (List&lt;X&gt;, X[], IEnumerable&lt;X&gt;...) or a single type (returns the first row, or default).
     /// </summary>
@@ -325,8 +341,104 @@ public sealed class JazminSerializer(JazminSerializerSettings? settings = null)
         writer.Finish();
     }
 
+    /// <summary>
+    /// Writes several named tables to one file (spec 6.2). Each value is one table's rows, mapped as
+    /// <see cref="Serialize(Stream, object)"/> maps a single table (a typed collection or object, or untyped dictionary
+    /// rows). The dictionary's insertion order is the table order. Keys, password and the other file-wide settings apply
+    /// to the whole file.
+    /// </summary>
+    public void Serialize(Stream stream, IReadOnlyDictionary<string, object> tablesByName)
+    {
+        ArgumentNullException.ThrowIfNull(tablesByName);
+        var tables = new List<(string Name, IReadOnlyList<JazminColumn> Columns, IEnumerable<object?[]> Rows)>();
+        foreach (var (name, value) in tablesByName)
+        {
+            if (value is null) throw new ArgumentException($"Table '{name}' has no rows (null)", nameof(tablesByName));
+            var (columns, rows) = Table(value);
+            tables.Add((name, columns, rows));
+        }
+        // File-wide Indexes apply to whichever tables have the named column; a name in no table is a mistake, as it is
+        // for the single-table write (ApplyIndexes). Typed rows also carry their [JazminIndex] columns through TypeMap.
+        if (_settings.Indexes is { Count: > 0 } indexes)
+        {
+            foreach (var name in indexes.Keys)
+                if (tables.All(t => t.Columns.All(c => c.Name != name)))
+                    throw new JazminValidationException($"Cannot index unknown column '{name}'");
+            for (var i = 0; i < tables.Count; i++)
+                tables[i] = (tables[i].Name, IndexColumns(tables[i].Columns, indexes), tables[i].Rows);
+        }
+        var options = _settings.ToWriteOptions();
+        options.Tables = tables.Select(t => new JazminTable(t.Name, t.Columns)).ToList();
+        using var writer = new JazminWriter(stream, options, leaveOpen: true);
+        for (var i = 0; i < tables.Count; i++)
+        {
+            if (i > 0) writer.StartTable(tables[i].Name); // rows go to the first declared table until StartTable
+            foreach (var values in tables[i].Rows) writer.WriteValues(values);
+        }
+        writer.Finish();
+    }
+
+    public void Serialize(string path, IReadOnlyDictionary<string, object> tablesByName)
+    {
+        var file = new NewFile(path); // beside a file that is there, which stays until this one is whole (spec 11)
+        try
+        {
+            Serialize(file.Stream, tablesByName);
+            file.Done();
+        }
+        catch
+        {
+            file.GiveUp();
+            throw;
+        }
+    }
+
+    /// <summary>One table's columns and its rows (as value arrays), chosen the same way the single-table write chooses them.</summary>
+    private (IReadOnlyList<JazminColumn> Columns, IEnumerable<object?[]> Rows) Table(object value)
+    {
+        if (value is IEnumerable<KeyValuePair<string, object?>>) // a single dictionary is one row
+            return UntypedTable(new[] { value });
+        if (value is IEnumerable items and not string and not byte[] and not IDictionary)
+        {
+            var elementType = ElementType(value.GetType()) ?? typeof(object);
+            return IsUntyped(elementType) ? UntypedTable(items.Cast<object>()) : TypedTable(items.Cast<object>(), elementType);
+        }
+        return TypedTable(new[] { value }, value.GetType());
+    }
+
+    private (IReadOnlyList<JazminColumn>, IEnumerable<object?[]>) TypedTable(IEnumerable<object> items, Type type)
+    {
+        var map = TypeMap.For(type, _settings);
+        IEnumerable<object?[]> Rows()
+        {
+            var references = map.PreservesReferences ? new ReferenceTracker() : null;
+            foreach (var item in items) yield return map.ToValues(item, _settings, references);
+        }
+        return (map.Columns, Rows());
+    }
+
+    private static (IReadOnlyList<JazminColumn>, IEnumerable<object?[]>) UntypedTable(IEnumerable<object> items)
+    {
+        var (columns, values) = InferUntyped(items);
+        return (columns, values);
+    }
+
+    /// <summary>A table's columns with the file-wide <see cref="JazminSerializerSettings.Indexes"/> that name one of them added.</summary>
+    private static IReadOnlyList<JazminColumn> IndexColumns(IReadOnlyList<JazminColumn> columns, Dictionary<string, JazminIndexKind[]> indexes) =>
+        columns.Select(c => indexes.TryGetValue(c.Name, out var kinds)
+            ? c.With(c.Indexes.Concat(kinds).Distinct().ToArray())
+            : c).ToList();
+
     /// <summary>Rows given as dictionaries (e.g. Dictionary&lt;string, object?&gt;, JazminRow): schema inferred from values.</summary>
     private void WriteUntyped(Stream stream, IEnumerable<object> items)
+    {
+        var (columns, values) = InferUntyped(items);
+        var bytes = JazminConvert.Write(new TabularData(columns, values), _settings);
+        stream.Write(bytes);
+    }
+
+    /// <summary>Columns inferred from untyped dictionary rows, and each row as a value array in column order.</summary>
+    private static (List<JazminColumn> Columns, List<object?[]> Rows) InferUntyped(IEnumerable<object> items)
     {
         var rows = items.Select(i => i as IEnumerable<KeyValuePair<string, object?>>
             ?? throw new JazminValidationException($"Cannot serialize item of type {i.GetType().Name}")).Select(r => r.ToList()).ToList();
@@ -354,8 +466,7 @@ public sealed class JazminSerializer(JazminSerializerSettings? settings = null)
             var value = r.FirstOrDefault(p => p.Key == c.Name).Value;
             return value is not null && c.Type == JazminType.Float && value is not double ? Convert.ToDouble(value) : value;
         }).ToArray()).ToList();
-        var bytes = JazminConvert.Write(new TabularData(columns, values), _settings);
-        stream.Write(bytes);
+        return (columns, values);
     }
 
     private static JazminType ClrType(object value) => value switch

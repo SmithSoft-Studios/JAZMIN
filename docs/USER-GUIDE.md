@@ -5851,6 +5851,29 @@ foreach (var t in transactions) writer.WriteRow(t);
 writer.Finish();
 ```
 
+**Typed, in one call (.NET).** When your rows are plain objects,
+`JazminConvert.SerializeObjects` (or `JazminSerializer.Serialize(stream | path,
+…)`) writes every table in one call — the multi-table mirror of
+`SerializeObject` (section 6.1). Each dictionary value is one table's rows:
+a typed `IEnumerable<TRow>` or a single object (mapped like `SerializeObject`,
+honouring `[JazminProperty]`, `[JazminIndex]`, converters and the naming
+strategy), or untyped dictionary rows. The dictionary's order is the table
+order; an empty typed collection still writes its table and columns. The key or
+password and the other settings apply to the whole file. This mirrors Python's
+`write(file, rows={ 'clients': clients, 'transactions': transactions })` and
+JavaScript's `write(target, { clients, transactions })`.
+
+```csharp
+byte[] bytes = JazminConvert.SerializeObjects(new Dictionary<string, object>
+{
+    ["clients"] = clients,            // IEnumerable<Client>
+    ["transactions"] = transactions,  // IEnumerable<Transaction>
+});
+// Or straight to a file, and with file-wide settings (a password here):
+new JazminSerializer(new JazminSerializerSettings { Password = pw })
+    .Serialize("statements.jzm", new Dictionary<string, object> { ["clients"] = clients, ["transactions"] = transactions });
+```
+
 - **Each table** has its own `columns` (with indexes), `sortedBy`,
   `chunkRows` and `chunkBytes`. In access-controlled files it also has its
   own `partitionBy` and `columnGroups`.
