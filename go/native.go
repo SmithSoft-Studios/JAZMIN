@@ -1,0 +1,152 @@
+// Package jazmin reads and writes JAZMIN files (a compact, indexed, optionally encrypted format for tables of data)
+// by calling the Rust core's C interface (rust/jazmin-c). No Go code here knows the file format: the core does the
+// work, as it does for Python, C and Java, so Go reads and writes exactly what they do.
+package jazmin
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+)
+
+// abiVersion is the version of the C interface this library was written for (JAZMIN_ABI_VERSION in jazmin.h).
+const abiVersion = 1
+
+// cBuffer mirrors jazmin_buffer: {const uint8_t *data; size_t len; void *owner}. The library fills it; its bytes are
+// freed with jazmin_buffer_free.
+type cBuffer struct {
+	data  unsafe.Pointer
+	len   uintptr
+	owner unsafe.Pointer
+}
+
+// native holds the loaded C library and the functions this library calls. It is loaded once, on first use. Pointer
+// in-arguments that may be NULL are *byte (nil for NULL); a place a call writes to is passed by pointer.
+type native struct {
+	abiVersion   func() uint32
+	version      func() string
+	errorMessage func(err uintptr) string
+	errorFree    func(err uintptr)
+	bufferFree   func(buf *cBuffer)
+	openPath     func(path, key, password, unlockToken, options *byte, out, errOut *uintptr) int32
+	openMemory   func(data []byte, length uint64, key, password, unlockToken, options *byte, out, errOut *uintptr) int32
+	readerFree   func(reader uintptr)
+	describe     func(reader uintptr, what *byte, out *cBuffer, errOut *uintptr) int32
+	count        func(reader uintptr, table, queryJSON *byte, out *uint64, errOut *uintptr) int32
+	query        func(reader uintptr, table, queryJSON *byte, out, errOut *uintptr) int32
+	streamNext   func(stream uintptr, out *cBuffer, errOut *uintptr) int32
+	streamFree   func(stream uintptr)
+}
+
+var (
+	loadOnce sync.Once
+	loaded   *native
+	loadErr  error
+)
+
+// lib loads the C library the first time it is needed and returns the bound functions, or the error that loading
+// gave. Every exported call goes through here, so a load failure surfaces as a normal error, not a panic.
+func lib() (*native, error) {
+	loadOnce.Do(func() {
+		loaded, loadErr = load()
+	})
+	return loaded, loadErr
+}
+
+// load finds the C library, checks its interface version and binds the functions.
+//
+// For now the library must be named by the JAZMIN_LIBRARY environment variable. A later change embeds one library per
+// system in the module and copies it out on first use (docs/design/go.md, option A); JAZMIN_LIBRARY will stay as the
+// escape hatch for systems that forbid that or that are not in the list.
+func load() (*native, error) {
+	path := os.Getenv("JAZMIN_LIBRARY")
+	if path == "" {
+		return nil, fmt.Errorf("jazmin: no C library: set JAZMIN_LIBRARY to the path of the JAZMIN C library (rust/jazmin-c)")
+	}
+	handle, err := openLibrary(path)
+	if err != nil {
+		return nil, fmt.Errorf("jazmin: the C library %q could not be loaded: %w", path, err)
+	}
+	n := &native{}
+	purego.RegisterLibFunc(&n.abiVersion, handle, "jazmin_abi_version")
+	purego.RegisterLibFunc(&n.version, handle, "jazmin_version")
+	if got := n.abiVersion(); got != abiVersion {
+		return nil, fmt.Errorf("jazmin: the C library %q has interface version %d, and this Go library was built for version %d", path, got, abiVersion)
+	}
+	purego.RegisterLibFunc(&n.errorMessage, handle, "jazmin_error_message")
+	purego.RegisterLibFunc(&n.errorFree, handle, "jazmin_error_free")
+	purego.RegisterLibFunc(&n.bufferFree, handle, "jazmin_buffer_free")
+	purego.RegisterLibFunc(&n.openPath, handle, "jazmin_open_path")
+	purego.RegisterLibFunc(&n.openMemory, handle, "jazmin_open_memory")
+	purego.RegisterLibFunc(&n.readerFree, handle, "jazmin_reader_free")
+	purego.RegisterLibFunc(&n.describe, handle, "jazmin_describe")
+	purego.RegisterLibFunc(&n.count, handle, "jazmin_count")
+	purego.RegisterLibFunc(&n.query, handle, "jazmin_query")
+	purego.RegisterLibFunc(&n.streamNext, handle, "jazmin_stream_next")
+	purego.RegisterLibFunc(&n.streamFree, handle, "jazmin_stream_free")
+	return n, nil
+}
+
+// Version is the version of the loaded C library, such as "0.1.0".
+func Version() (string, error) {
+	n, err := lib()
+	if err != nil {
+		return "", err
+	}
+	return n.version(), nil
+}
+
+// cstrings builds the NUL-terminated UTF-8 strings a C call needs and keeps their memory alive. Call keepAlive after
+// the C call so the garbage collector cannot free a string while the library is reading it.
+type cstrings struct {
+	keep [][]byte
+}
+
+// opt returns a pointer to a NUL-terminated copy of s, or nil (a NULL argument) when present is false.
+func (c *cstrings) opt(s string, present bool) *byte {
+	if !present {
+		return nil
+	}
+	return c.str(s)
+}
+
+// str returns a pointer to a NUL-terminated copy of s (never NULL, even for "").
+func (c *cstrings) str(s string) *byte {
+	b := make([]byte, len(s)+1)
+	copy(b, s)
+	c.keep = append(c.keep, b)
+	return &b[0]
+}
+
+func (c *cstrings) keepAlive() {
+	runtime.KeepAlive(c.keep)
+}
+
+// check turns a status other than JAZMIN_OK into a typed error, reading the library's message and freeing the error.
+func (n *native) check(status int32, errPtr uintptr) error {
+	if status == statusOK {
+		return nil
+	}
+	message := ""
+	if errPtr != 0 {
+		message = n.errorMessage(errPtr)
+		n.errorFree(errPtr)
+	}
+	return &Error{Code: status, Message: message}
+}
+
+// takeBytes copies the bytes a call left in buf and frees the library's copy. It returns an empty slice when the
+// library gave none.
+func (n *native) takeBytes(buf *cBuffer) []byte {
+	defer n.bufferFree(buf)
+	if buf.data == nil || buf.len == 0 {
+		return []byte{}
+	}
+	out := make([]byte, buf.len)
+	copy(out, unsafe.Slice((*byte)(buf.data), int(buf.len)))
+	return out
+}
