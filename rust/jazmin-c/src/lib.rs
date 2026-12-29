@@ -785,11 +785,13 @@ pub unsafe extern "C" fn jazmin_get_row(
     }
 }
 
-/// A window of up to count rows beginning at the row number start (from 0), as a whole Arrow IPC stream: the
-/// generalization of jazmin_get_row, for reading a page of rows by its position. jazmin_get_rows(start, 1) is
-/// byte-for-byte jazmin_get_row(start). A start at or past the table's row count gives a valid empty stream (the
-/// schema, no rows); count is clamped to the rows from start to the end, so it never fails on an overrun, and
-/// count 0 gives an empty stream. A deleted row in the window is left out. table may be NULL for the first.
+/// A window of up to count LIVE rows starting at the start-th live row (from 0), as a whole Arrow IPC stream: a
+/// convenience for reading a page of rows by its position, the same as jazmin_query with {"offset": start, "limit":
+/// count} and the same bytes. These are logical positions: deleted rows are not counted and not given, as a query's
+/// offset and limit are. This differs from jazmin_get_row, which takes a STORED row number and fails on a deleted
+/// row; the two are not interchangeable. A start at or past the live row count gives a valid empty stream (the
+/// schema, no rows); count is clamped to the live rows from start on, so it never fails on an overrun, and count 0
+/// gives an empty stream. table may be NULL for the first.
 #[no_mangle]
 pub unsafe extern "C" fn jazmin_get_rows(
     reader: *const jazmin_reader,

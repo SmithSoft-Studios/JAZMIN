@@ -113,13 +113,14 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    (on `OpenOptions`, the write/compact/apply/rotate/publisher options, `Grant` and `LockSpec`; `JazminReader.unlock`
    stays `String`-only, a `char[]` overload there would make the existing `unlock(id, null, null)` call ambiguous):
    encoded to UTF-8 without going through a `String` and zeroed in a `finally` once the native call returns. Additive
-   Java API only; no format or crypto change. **The random-access Arrow cursor's C ABI now exists:** Java already has
-   single-row random access (`getRow(table, row)`) and a forward Arrow stream (`query()`), and a genuine
-   seekable/windowed Arrow read needed a new C ABI function (a positioned batch read). That foundation is now built in
-   the core and C — `Table::arrow_rows(start, count)` / `jazmin_get_rows(reader, table, start, count, …)`, the
-   generalization of `arrow_row` / `jazmin_get_row` (see docs/design/arrow-window.md); IO only, no format change. The
-   Python, Java (J-12 seekable cursor) and .NET bindings build on it next (see docs/TASKS.md); the Arrow interop row
-   stays as it is until they do.
+   Java API only; no format or crypto change. **A positioned windowed Arrow read now has its C ABI:** Java already has
+   single-row random access (`getRow(table, row)`) and a forward Arrow stream (`query()`), and a convenience for a
+   windowed read by position is now built in the core and C — `Table::arrow_rows(start, count)` /
+   `jazmin_get_rows(reader, table, start, count, …)`, a thin convenience over a query with an `offset` and a `limit`
+   (live-row positions, the same bytes; **not** a generalization of the stored-index `arrow_row` / `jazmin_get_row`,
+   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. The Python, Java (J-12
+   `getRows`) and .NET bindings add `get_rows(table, start, count)` on it next (see docs/TASKS.md); the Arrow interop
+   row stays as it is until they do.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

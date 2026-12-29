@@ -1,13 +1,13 @@
-/* Reads a window of rows from a JAZMIN file by its position, as an Arrow stream, with jazmin_get_rows: a page for a
- * virtualized data grid that scrolls to any row, read by seeking to the chunks that hold the window rather than from
- * the first row. Every Arrow library reads the stream (in Python:
+/* Reads a window of live rows from a JAZMIN file by its position, as an Arrow stream, with jazmin_get_rows: a page
+ * for a virtualized data grid that scrolls to any row. It is a convenience for jazmin_query with an offset and a
+ * limit, and gives the same bytes. Every Arrow library reads the stream (in Python:
  * pyarrow.ipc.open_stream("window.arrows").read_all()).
  *
  *   window <file.jzm> <start> <count> [<window.arrows>]
  *
- * A key, if the file has one, is taken from the environment variable JAZMIN_KEY. A start at or past the row count
- * gives a valid empty stream (the schema, no rows); count is clamped to the rows that are there, so an overrun never
- * fails. jazmin_get_rows(start, 1) is the same bytes as jazmin_get_row(start).
+ * A key, if the file has one, is taken from the environment variable JAZMIN_KEY. These are live-row positions:
+ * deleted rows are not counted and not given. A start at or past the live row count gives a valid empty stream (the
+ * schema, no rows); count is clamped to the live rows from start on, so an overrun never fails.
  *
  * rust/jazmin-c/README.md says how to build it. */
 #include "jazmin.h"
@@ -40,7 +40,7 @@ int main(int count, char **arguments) {
     check(jazmin_open_path(arguments[1], getenv("JAZMIN_KEY"), NULL, NULL, NULL, &reader, &error), &error);
 
     check(jazmin_count(reader, NULL, NULL, &rows, &error), &error);
-    printf("%llu rows in the first table; a window of up to %llu from row %llu\n", (unsigned long long)rows,
+    printf("%llu live rows in the first table; a window of up to %llu from live row %llu\n", (unsigned long long)rows,
            (unsigned long long)window, (unsigned long long)start);
 
     /* The window as one whole Arrow IPC stream (the schema, a record batch of the window's rows unless it is empty,

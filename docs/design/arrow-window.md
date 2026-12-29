@@ -1,4 +1,4 @@
-# A positioned-batch random-access Arrow read (`arrow_rows`)
+# A positioned window of rows (`arrow_rows`): a convenience over query offset/limit
 
 Status: **built** in the Rust core (`Table::arrow_rows`) and the C ABI (`jazmin_get_rows`). The Python, Java and .NET
 bindings follow (`get_rows(table, start, count)`, see docs/TASKS.md). No change to the file format: the Arrow IPC
@@ -6,48 +6,55 @@ bytes are external IO, and the C ABI change is additive (the ABI version is unch
 
 ## Why
 
-The reader already turns one row into an Arrow IPC stream (`arrow_row(row)` / `jazmin_get_row`). A virtualized data
-grid or table viewer shows a page of rows at a time and scrolls to any position, so it needs a *window* of rows by
-position, not one row at a time (slow) and not a `Query{offset, limit}` read (which walks the rows from the first to
-reach the offset). The columnar chunks are already laid out in row order (spec 6.3), and the owner's chunk map names
-the partition of each row (spec 7.6.5), so a window can be read by **seeking** to the chunks that hold it and
-decoding only those — the point of this capability over an offset rescan.
+The reader already turns a query into an Arrow IPC stream (`arrow(query)` / `jazmin_query`), and a query with an
+`offset` and a `limit` already reads a window of rows by position: an unfiltered read seeks past whole chunks to
+reach the offset (it does not read every row from the first), so the positioned read is already efficient. What was
+missing was a *convenience* for the common case — a data grid or table viewer that shows a page of rows and scrolls
+to any position — so a caller does not have to build a query object just to ask for "`count` rows from row
+`start`". That is all `arrow_rows` is.
 
 ## What is added
 
-The capability is one efficient random-access windowed Arrow read, offered on every surface:
+The capability is one convenience method for a positioned windowed Arrow read, offered on every surface:
 
-- **Core** — `Table::arrow_rows(start: u64, count: u64) -> Result<Vec<u8>>`: one Arrow IPC stream of up to `count`
-  rows beginning at the table's stored row index `start`, in the same row order and with the same column semantics as
-  `arrow_row`. It generalizes `arrow_row`: `arrow_rows(n, 1)` is **byte-for-byte** `arrow_row(n)`.
+- **Core** — `Table::arrow_rows(start: u64, count: u64) -> Result<Vec<u8>>`: exactly
+  `self.arrow(&Query { offset: start, limit: Some(count), ..Default::default() })`. The same rows, the same row
+  order, the same column semantics, the same bytes. No new read engine — it reuses `arrow`.
 - **C ABI** — `jazmin_status jazmin_get_rows(const struct jazmin_reader *reader, const char *table, uint64_t start,
-  uint64_t count, struct jazmin_buffer *out, struct jazmin_error **error)`: mirrors `jazmin_get_row` exactly (the
-  same ownership, error and `jazmin_buffer` conventions, panic-guarded).
-- **Bindings (to come)** — `get_rows(table, start, count)` in Python, Java and .NET, each giving the same Arrow IPC
-  bytes, to be read with any Arrow library.
+  uint64_t count, struct jazmin_buffer *out, struct jazmin_error **error)`: calls the core `arrow_rows`, mirroring
+  `jazmin_get_row`'s ownership, error and `jazmin_buffer` conventions (panic-guarded). It is the same as
+  `jazmin_query` with `{"offset": start, "limit": count}`.
+- **Bindings (to come)** — `get_rows(table, start, count)` in Python, Java and .NET, each the same convenience over
+  their query offset/limit, giving the same Arrow IPC bytes.
 
 ## Semantics (fixed)
 
-- The window is `[start, start + count)` over **stored row indices** — the same indexing as `arrow_row`/`get`, which
-  count every row ever written.
-- The stream holds the window's rows in one record batch: the schema, then the batch (omitted when the window is
-  empty), then the end-of-stream mark. (`arrow_row` writes one batch of one row; a window writes one batch of its
-  rows.)
-- A `start` at or past the table's stored row count gives a valid **empty** stream: the schema and the end, zero
-  rows.
-- `count` is **clamped** to the rows available from `start` to the end; an overrun never errors. `count == 0` gives
-  an empty stream.
-- Rows are read by seeking: the chunk whose row range covers `start` is found by binary search, then the chunks are
-  walked forward while they overlap the window, decoding only the window's rows of each (a direct chunk seek by
-  construction, not a read from the first row). Where the owner's chunk map applies (spec 7.6.5), only the chunk
-  directories that hold the window are read.
-- A deleted row in the window is left out, as `get` does not give it; so `arrow_rows(n, 1)` equals `arrow_row(n)` for
-  every row `n` that `arrow_row` reads.
-- `arrow_row` applies no masked/merged view (it reads the stored columns through `get`), so `arrow_rows` matches it
-  and adds no merged variant. The streaming merged read stays `arrow_merged(query, reveal)` (spec 7.6.8).
+- The window is the `count` **live** rows beginning at the `start`-th live row — *logical* positions, as a query's
+  `offset` and `limit` are. **Deleted rows are not counted and not given.**
+- The stream is whatever `arrow(Query { offset, limit })` gives: the schema, the rows in record batches, the
+  end-of-stream mark; an empty window is the schema and the end.
+- A `start` at or past the live row count gives a valid **empty** stream. `count` is **clamped** to the live rows
+  from `start` on; an overrun never errors. `count == 0` gives an empty stream.
+
+## Not the stored-index `arrow_row`
+
+`arrow_rows` is **not** a generalization of `arrow_row` / `jazmin_get_row`, and the two are not interchangeable:
+
+| | `arrow_row(n)` / `jazmin_get_row(n)` | `arrow_rows(start, count)` / `jazmin_get_rows` |
+|---|---|---|
+| Indexing | **stored** row number (counts every row ever written) | **live** (logical) position (deleted rows not counted) |
+| A deleted row | **fails** (`get` does not give a deleted row) | not counted and skipped, like query offset/limit |
+| Past the end | fails (out of range) | valid empty stream |
+| Equivalent to | — | `arrow(Query { offset: start, limit: Some(count) })` |
+
+On a table with no deleted rows the stored and live positions coincide, so `arrow_rows(n, 1)` happens to equal
+`arrow_row(n)` there; that is a coincidence of the two indexings lining up, not a guarantee, and it does **not** hold
+once rows are deleted. The bindings expose `get_rows` as the positioned *live-row* read (like their query
+offset/limit), and `get_row` as the stored-index single-row read.
 
 ## No format change
 
 Arrow IPC is external IO — not a `.jzm` on-disk member — so this adds no format member, no flag and no spec text,
-and no cryptography. The C ABI gains one function additively, leaving the ABI version unchanged; every existing
-caller keeps working, and every reader of a file reads it unchanged.
+and no cryptography. It adds no new read behaviour either: it reuses the existing query path. The C ABI gains one
+function additively, leaving the ABI version unchanged; every existing caller keeps working, and every reader of a
+file reads it unchanged.

@@ -149,17 +149,21 @@ fn null_is_refused_where_it_may_not_be_and_freed_without_harm() {
 #[test]
 fn a_window_of_rows_is_read_by_its_position() {
     let reader = open_with("js-plain.jzm", None, None).unwrap();
-    let get_row = |row: u64| bytes_of(|out, error| unsafe { jazmin_get_row(reader, null(), row, out, error) }).unwrap();
     let get_rows = |start: u64, count: u64| bytes_of(|out, error| unsafe { jazmin_get_rows(reader, null(), start, count, out, error) }).unwrap();
-    // A window of one row is byte-for-byte the single-row read: the generalization invariant.
-    assert_eq!(get_rows(3, 1), get_row(3));
+    // A window of live rows is the same bytes as a query with the same offset and limit (here, no rows are deleted).
+    let query = |offset: u64, limit: u64| {
+        let q = CString::new(format!("{{\"offset\":{offset},\"limit\":{limit}}}")).unwrap();
+        drain(query_of(reader, None, Some(&q)).unwrap())
+    };
+    assert_eq!(get_rows(3, 1), query(3, 1));
+    assert_eq!(get_rows(10, 25), query(10, 25));
     // A window of several rows is a stream of Arrow messages, each a multiple of eight bytes beginning with 0xff.
     let window = get_rows(0, 10);
     assert!(window.len() > get_rows(0, 1).len() && window.len() % 8 == 0 && window[0] == 0xff);
     // A start at or past the end gives a valid empty stream (schema, no rows), and a count that overruns is clamped.
     let empty = get_rows(500, 5);
     assert!(!empty.is_empty() && empty == get_rows(1 << 40, 1) && empty == get_rows(0, 0));
-    assert_eq!(get_rows(499, 1000), get_row(499));
+    assert_eq!(get_rows(499, 1000), query(499, 1000));
     unsafe { jazmin_reader_free(reader) };
 }
 
