@@ -63,6 +63,7 @@ mod shape;
 mod sort_rows;
 mod source;
 mod table_plan;
+mod transaction;
 mod unicode_tables;
 mod update;
 mod value;
@@ -72,7 +73,7 @@ mod xml_in;
 
 pub use access::AccessState;
 pub use access_info::{AccessInfo, GrantInfo, KeyAccess, OwnerAccess};
-pub use append::{append, grown_columns, AddFile, Append, Appended, Appending, FileContent};
+pub use append::{append, grown_columns, AddFile, Append, AppendCall, Appended, Appending, ClashMode, FileContent};
 pub use arrow_read::{arrow_piece, ArrowPiece, ArrowRows, ArrowSchema};
 pub use changes::{apply_changes, write_changes, Applied, ApplyOptions, ChangedColumn, Changes, Conflict, ConflictKind, Refusal};
 pub use csv::{csv_columns, write_csv, CsvCursor, CsvPieces, CsvReader, CsvRecord, CsvRows};
@@ -100,6 +101,7 @@ pub use reader_cache::{JazminReaderCache, Lease};
 pub use replace::Beside;
 pub use shape::ShapeOptions;
 pub use source::{FileSource, Source};
+pub use transaction::{begin_append, Transaction};
 pub use update::{
     compact, grant_access, revoke_access, rotate_key, rotate_owner_key, update, update_with, AddRow, Compacted, GrantChange, RotatedAccessKey, RotatedOwner,
     RowsOf, TableChanges, Update, Updated, Updating,

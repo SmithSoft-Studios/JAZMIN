@@ -3657,6 +3657,26 @@ await using var writer = JazminFile.OpenWriter("orders.jzm", new JazminAppend { 
 var appended = await writer.InsertAsync([row]);  // safe from many threads; DisposeAsync writes what is waiting
 ```
 
+In the **Rust core** the transaction is `begin_append`; calls are collected in memory and written as one append by
+`commit`. Nothing is locked until then, and dropping the transaction (or `rollback`) discards it.
+
+```rust
+use jazmin::{begin_append, Append, Json, Value};
+
+// append()'s options, without the rows (insert/upsert/delete are refused here — give them through the calls).
+let mut tx = begin_append("orders.jzm", Append { key_columns: vec!["id".into()], ..Append::default() })?;
+tx.upsert(vec![vec![Value::Int(1), Value::String("paid".into())]])?;
+tx.insert(vec![vec![Value::Int(3), Value::String("new".into())]])?;
+tx.delete(Json::parse(r#"{"id": 2}"#).unwrap())?;
+let result = tx.commit()?; // one append, all or nothing; the append's result, as append() returns it
+```
+
+Under the transaction, the core exposes the batched engine itself — `Appending::apply_calls(&options, &[AppendCall],
+mode)` — for building a group writer on top: `ClashMode::Throw` is what a transaction uses (a clash aborts the batch);
+`ClashMode::Split` stops before a clashing call and returns how many calls were `taken`, so a writer can write the
+rest as the next append. The concurrent group writer (`openWriter` above) is provided by each language binding over
+this engine, in the host's own concurrency model, rather than by the synchronous core.
+
 **The group writer.** A batch starts on the next turn of the event loop (in .NET, at once, on one background task), or
 `maxDelay` ms after its first call, and takes calls up to `maxRows` rows. Calls made while a batch is being written
 make the next batch. In JavaScript it waits for the disk without blocking the event loop, so a server keeps answering

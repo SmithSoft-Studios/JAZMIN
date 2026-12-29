@@ -1,6 +1,7 @@
 # Batch writes and transactions: several calls as one append
 
-Status: **built** in both libraries (GitHub #275). No change to the file format.
+Status: **built** in JavaScript and .NET (GitHub #275), and in the Rust core (transactions and the batched-append
+engine; the concurrent group writer is still per-binding — see the end of this note). No change to the file format.
 
 ## Why
 
@@ -92,3 +93,50 @@ be told from an append.
 
 Measured with `node bench/group-commit.mjs` (in `js/`), 100 callers each adding one row to a 10,000-row file; see the
 User Guide, section 17.7, and the pull request for the figures.
+
+## The Rust core (the batched engine and transactions)
+
+The core carries the same design, as the foundation Python, C and Java bind. It is an API and runtime layer, not a
+format change: the engine writes the same bytes `append()` does, so this section adds no new member and no spec text.
+
+- **`AppendCall`** — one call's `insert`, `upsert` and `delete`. The options that apply to the whole append (the key,
+  `key_columns`, metadata, grants, codec, files, …) stay in the `Append` passed alongside; `AppendCall` carries only
+  what differs call to call. A plain `append()` is one call.
+- **The engine: `Appending::apply_calls(&Append, &[AppendCall], ClashMode) -> Result<(Appended, usize)>`.** It
+  concatenates the calls' rows in call order (each call's rows put in the table's order, a stable sort, as a single
+  append does), and unions their deletes, so the file ends as running the calls one at a time — each its own append —
+  would. Clash detection matches the reference (`js/src/append.js` `orderedRows`, `.NET` `JazminFile.OrderedRows`): a
+  `delete` matching a row an earlier call adds, an `upsert` whose key an earlier call added (an empty key included),
+  rows that sort before an earlier call's added rows, and the masked-column special case (any `delete` after an adding
+  call). The deletes assign each removed row to the **first** call whose filter matches it, and an upsert of a key an
+  earlier call deleted adds the row anew (counted an insert), so the counts (`inserted`, `updated`, `deleted`) are the
+  sums the in-turn appends would report. `ClashMode::Throw` refuses the whole batch, naming the two calls, and writes
+  nothing (for a transaction); `ClashMode::Split` stops before the clashing call and returns how many were `taken` —
+  the same count the future group writer will split on. The existing `append`, `Append`, `Appended` and `Appending`
+  API is unchanged; a single `append` now runs through `apply_calls` as a one-call batch and writes the same bytes.
+- **`begin_append(path, options) -> Transaction`** with `insert` / `upsert` / `delete` / `commit` / `rollback`.
+  Calls collect in memory; nothing is locked or opened until `commit`, which writes them as one append (throw mode).
+  A committed, failed or rolled-back transaction refuses further calls, and dropping one without committing discards
+  it (Rust holds no handle, so there is nothing to release — the equivalent of .NET's dispose-rolls-back). `options`
+  is an `Append` with its `insert` / `upsert` / `delete` left unset (they are refused if given — the rows are given
+  through the calls); its key, key columns, codec and the rest apply to the whole append. (The reference libraries
+  reuse the append options object the same way and reject rows in it; the core follows that rather than duplicate the
+  ~20 option fields into a parallel `TransactionOptions` struct that would drift from `Append`.)
+- **`Append::now`** sets the version's `modified` time and the moment grants are measured for expiry, as the
+  JavaScript and .NET `now` option does; it makes an append reproducible, which is how the byte-equality test fixes
+  the only time-varying bytes to compare a committed transaction against a single `append()`.
+
+### Where the concurrent group writer should live (recommendation, not built here)
+
+The group writer (`openWriter` / `JazminFile.OpenWriter`) is a per-language concurrency model — a promise/`Task` per
+call, a background batch loop with `maxRows`/`maxDelay`, flushes awaited rather than blocking. That shape does not
+belong in the synchronous Rust core, which has no runtime and must not choose one (tokio, async-std, threads) for its
+callers. The recommendation: **keep the split-on-clash engine (`apply_calls` with `ClashMode::Split` and `taken`) in
+the core, and build the group writer as a thin per-binding layer over it** — in whatever concurrency model each host
+already uses (Node's event loop for the WASM/N-API binding, `Task` for .NET, `asyncio`/threads for Python, the
+caller's threads for C and Java). Each binding's writer batches queued calls up to `maxRows`, calls `apply_calls` in
+split mode, resolves the `taken` calls with that append's result, and re-batches the rest — exactly as the JavaScript
+and .NET writers already do over their `appendCalls`/`AppendCallsLocked`. A core-level writer would have to impose a
+threading model and a callback/channel API on every binding; a binding-level writer reuses the engine's `taken`
+contract and leaves concurrency to the host. The batched engine built here is deliberately the whole of the shared,
+format-relevant logic; the group writer adds only scheduling.
