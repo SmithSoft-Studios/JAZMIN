@@ -22,6 +22,7 @@ import za.co.smithsoft.jazmin.Jazmin;
 import za.co.smithsoft.jazmin.JazminException;
 import za.co.smithsoft.jazmin.JazminKeyException;
 import za.co.smithsoft.jazmin.JazminReader;
+import za.co.smithsoft.jazmin.JazminTransaction;
 import za.co.smithsoft.jazmin.JazminWriter;
 import za.co.smithsoft.jazmin.OpenOptions;
 import za.co.smithsoft.jazmin.OwnerKeyRotation;
@@ -69,6 +70,24 @@ public final class Write {
                 Written.TableWritten done = writer.rows(rows).finish().tables().get(0);
                 System.out.println("2. Appended " + done.inserted() + " rows: " + done.rowCount() + " now");
             }
+
+            // 2b. A transaction: several calls committed as one append, all of them or none. No file is opened and no
+            //     lock is held until commit, so another writer may work on the file until then; a committed batch is
+            //     byte-for-byte a single append of the merged rows. Here on a plain file made from the rows that were read.
+            Path tx = folder.resolve("transaction.jzm");
+            try (RowStream za = from.query(new Query().filter("{\"country\": \"ZA\"}"));
+                    JazminWriter writer = Jazmin.create(tx, new CreateOptions().columns(columns))) {
+                writer.rows(za).finish();
+            }
+            try (JazminTransaction transaction = Jazmin.beginAppend(tx);
+                    RowStream na = from.query(new Query().filter("{\"country\": \"NA\"}"))) {
+                transaction.delete(Filter.json("{\"score\": {\"lt\": 0}}"));   // a delete is a call of its own
+                transaction.insert(na);                                        // then rows added by another call
+                Written.TableWritten done = transaction.commit().tables().get(0);
+                System.out.println("2b. Transaction committed as one append: " + done.inserted() + " inserted, " + done.deleted()
+                        + " deleted, " + done.rowCount() + " rows");
+            }
+            Files.deleteIfExists(tx);
         }
 
         // 3. An update: the file written again with changes. Rows deleted, a value set, and an index added.

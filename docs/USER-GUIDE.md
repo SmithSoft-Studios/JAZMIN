@@ -7955,6 +7955,37 @@ try (JazminWriter writer = Jazmin.update(path, new UpdateOptions().key(ownerKey)
 - `reader.writeChanges(new Changes().update(Map.of("id", 7, "status", "closed")))` makes a change file with a key,
   and `Jazmin.applyChanges(path, changeFile, new ApplyOptions().key(ownerKey))` applies it for the owner (section 27.10 describes change files).
 
+**Transactions** (several calls as one append). `Jazmin.beginAppend` collects calls in memory and writes them as one
+append on `commit` — all of them or none — so many small changes cost about what one append costs (an append flushes
+to disk twice whatever its size):
+
+```java
+try (JazminTransaction tx = Jazmin.beginAppend(path, new AppendOptions().key(ownerKey).keyColumns("id"))) {
+    tx.insert(newRows);                         // an Arrow IPC stream, whole in one call (bytes or an InputStream)
+    tx.delete(Filter.json("{\"id\": 2}"));
+    tx.upsert(changedRows);
+    Written done = tx.commit();                  // the file's lock is taken and given back here
+}
+```
+
+- `Jazmin.beginAppend(path)` or `beginAppend(path, AppendOptions)`: the options are `append`'s that apply to the whole
+  append (key, password, `keyColumns`, `table`, metadata, grants, columns, `now`, codec, …). The rows come through the
+  calls, so a `delete` given as an option is refused — a delete is a call of its own.
+- `insert`, `upsert` and `delete` collect calls in order; each row call's Arrow data is whole in that one call (unlike
+  `JazminWriter`, where a stream may be cut across calls). `commit()` returns the same `Written` an append's `finish()`
+  gives; `rollback()` discards the calls; `close()` (try-with-resources) rolls back if the transaction was not
+  committed.
+- No file is opened and no lock is held until `commit`, so another writer may work on the file while the calls are
+  collected. A committed batch is **byte-for-byte** the file a single `Jazmin.append` of the merged rows writes: it is
+  parity, not a change to the format. Each call's delete and upsert see the file as the earlier calls leave it.
+- A call that would see a row an earlier call adds (a delete matching it, an upsert with its key, or rows sorting
+  before it in a sorted file) is a clash: `commit` throws `JazminValidationException`, naming the two calls, and the
+  file is left byte-for-byte as it was. Either way the transaction ends and refuses further calls; begin a new one.
+- `new AppendOptions().now(Instant)` fixes the append's time (the version's modified time, and the moment a key's
+  expiry is measured), so two appends of the same rows at the same `now` write the same bytes, as the JavaScript and
+  .NET `now` option does. It applies to `Jazmin.append` too. The concurrent group writer (`openWriter` in JavaScript
+  and .NET) is still to come for Java.
+
 **CSV** (since 0.2.0). Text out and in, by the rules of section 11, a piece at a
 time, so a file of any size is never held:
 

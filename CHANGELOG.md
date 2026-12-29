@@ -88,6 +88,21 @@ numbers: their releases are under "Python package" and "Java library" headings.
   the same JSON the other libraries write, and the fields are read from `jazmin_describe`; no new format member, no
   crypto change. Both setters need a shared (access-controlled) file and are refused otherwise. Additive API: existing
   `FileSpec` and `StoredFile` uses are unchanged, and `files()` on a file without enrichment behaves as before.
+- **Java: transactions (several calls as one append).** The Java binding reaches parity with the JavaScript and .NET
+  `JazminTransaction` over the new C transaction ABI. `Jazmin.beginAppend(path[, AppendOptions])` returns a
+  `JazminTransaction` (`AutoCloseable`) whose `insert(table, arrow)`, `upsert(table, arrow)` and `delete(table,
+  filter)` collect ordered calls — each given whole in one call, as Arrow IPC bytes or an `InputStream` — and
+  `commit()` writes them as one append, returning the same `Written` an append's `finish()` gives; `rollback()`
+  discards them, and `close()` rolls back if the transaction was not committed. Unlike `Jazmin.append`, no file is
+  opened and no lock taken until `commit`, so another writer may work on the file until then. A call that would see a
+  row an earlier call adds (a delete matching it, an upsert with its key, or rows sorting before it in a sorted file)
+  is a clash: `commit` is refused with `JazminValidationException`, naming the two calls, and the file is left
+  byte-for-byte as it was; a committed, failed or rolled-back transaction refuses further calls. `AppendOptions` also
+  gains `now(Instant)` (the version's modified time and the moment grant expiry is measured), matching the JavaScript
+  and .NET `now` option, so two appends of the same rows at the same time write the same bytes. Parity, not a format
+  change: a committed batch is byte-for-byte a single `Jazmin.append` of the merged rows (held against a byte-equality
+  test through the built library); no new format member, no spec text and no crypto change. Additive: `JazminWriter`,
+  `Jazmin.append` and the existing classes are unchanged. The concurrent group writer is still to come (docs/TASKS.md).
 - **Java ergonomics: `open(InputStream)` and wipeable `char[]` secrets (roadmap Tier-2 item 9).** The Java binding
   adds `Jazmin.open(InputStream)` and `Jazmin.open(InputStream, OpenOptions)`, which read the stream fully into memory
   and open it as `open(byte[], options)` does (the stream is read to its end but not closed); prefer `open(Path, ...)`

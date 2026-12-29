@@ -153,6 +153,23 @@ final class Native {
         }
     }
 
+    /**
+     * Transactions (several calls as one append, #275), looked up when first asked for: a C library built before it had
+     * them (one named with jazmin.library) still loads, and does all else. The core keeps a transaction's state and
+     * refuses a spent one, so this library forwards the calls and lets the C library say what went wrong.
+     */
+    static final class Transactions {
+        static final MethodHandle BEGIN_APPEND = status("jazmin_begin_append", ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle ROWS = status("jazmin_transaction_rows", ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
+        static final MethodHandle DELETE = status("jazmin_transaction_delete", ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle COMMIT = status("jazmin_transaction_commit", ADDRESS, ADDRESS);
+        static final MethodHandle ROLLBACK = status("jazmin_transaction_rollback", ADDRESS);
+        static final MethodHandle FREE = function("jazmin_transaction_free", FunctionDescriptor.ofVoid(ADDRESS));
+
+        private Transactions() {
+        }
+    }
+
     private Native() {
     }
 
