@@ -124,8 +124,9 @@ public static class JazminDocument
 
     /// <summary>Checks page settings from an untrusted place (a page's savePdf) as a writer checks package.pdf, and
     /// returns a clean copy with only the settings browsers take (format, landscape, margin, scale, printBackground,
-    /// preferCSSPageSize), or throws <see cref="JazminValidationException"/>.</summary>
-    public static JsonObject CheckPageSettings(JsonNode settings) => Rendering.NormalizePdf(settings, "page settings");
+    /// preferCSSPageSize), or throws <see cref="JazminValidationException"/>. The check lives in the core Jazmin package
+    /// (<see cref="JazminPageSettings.Check(JsonNode)"/>); this method stays for callers already using it.</summary>
+    public static JsonObject CheckPageSettings(JsonNode settings) => JazminPageSettings.Check(settings);
 
     private static JazminReadOptions ReadOptions(JazminRenderOptions? o) => new()
     {
