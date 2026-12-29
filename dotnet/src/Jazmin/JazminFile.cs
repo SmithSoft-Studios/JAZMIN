@@ -338,7 +338,7 @@ public sealed record JazminCompactResult(long RowCount, long BytesBefore, long B
 }
 
 /// <summary>Operations that modify existing files (spec section 11.1).</summary>
-public static class JazminFile
+public static partial class JazminFile
 {
     /// <summary>
     /// Applies changes by streaming the file into a new version and atomically replacing it.

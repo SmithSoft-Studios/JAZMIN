@@ -25,6 +25,22 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Jazmin.Tests" />
+    <!-- The render pipeline reuses the page-settings check with its own error-message context (JazminPageSettings). -->
+    <InternalsVisibleTo Include="Jazmin.Playwright" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The web viewer, embedded straight from js/viewer and js/browser (the built reader), so JazminFile.PortableHtml
+         writes byte-for-byte what the JavaScript portableHtml does, with no copy to drift. LogicalName is what
+         PortableHtml.ReadAsset looks up. Core Jazmin stays dependency-free; these are its own content. -->
+    <EmbeddedResource Include="..\..\..\js\viewer\index.html" LogicalName="Jazmin.viewer.index.html" />
+    <EmbeddedResource Include="..\..\..\js\viewer\viewer.css" LogicalName="Jazmin.viewer.viewer.css" />
+    <EmbeddedResource Include="..\..\..\js\viewer\viewer.js" LogicalName="Jazmin.viewer.viewer.js" />
+    <EmbeddedResource Include="..\..\..\js\viewer\sandbox.js" LogicalName="Jazmin.viewer.sandbox.js" />
+    <EmbeddedResource Include="..\..\..\js\browser\jazmin-browser-core.js" LogicalName="Jazmin.browser.jazmin-browser-core.js" />
+    <EmbeddedResource Include="..\..\..\js\browser\jazmin-browser-shapes.js" LogicalName="Jazmin.browser.jazmin-browser-shapes.js" />
+    <EmbeddedResource Include="..\..\..\js\browser\jazmin-browser-writer.js" LogicalName="Jazmin.browser.jazmin-browser-writer.js" />
+    <EmbeddedResource Include="..\..\..\js\browser\jazmin-browser-publisher.js" LogicalName="Jazmin.browser.jazmin-browser-publisher.js" />
   </ItemGroup>
 
   <ItemGroup>

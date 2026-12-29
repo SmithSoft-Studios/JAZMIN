@@ -1137,6 +1137,35 @@ using (var reader = JazminReader.Open(arrowPath))
 using (var copy = JazminReader.Open(copyPath))
     Console.WriteLine($"    round-tripped {copy.RowCount} rows; first: {copy.Get(0)["name"]} {copy.Get(0)["price"]}");
 
+// --- 50. The last of #569 for .NET, all in the core Jazmin package (no browser, no ASP.NET needed): a portable copy
+// of a file as one HTML page (JazminFile.PortableHtml, byte-for-byte the JavaScript portableHtml — the viewer with the
+// file inside, which opens offline and asks for the key); the framework-agnostic JazminFileHandler that answers
+// requests for a file's embedded files by path (byte ranges, ETags, the document policy on pages/SVG, 403 for a locked
+// file), the companion to JavaScript's createFileHandler; and JazminPageSettings.Check for page settings from an
+// untrusted place. Jazmin.AspNetCore's MapJazminFiles calls the same handler; Jazmin.Playwright renders to PDF.
+var portalPath = Path.Combine(dir, "portal.jzm");
+using (var writer = JazminWriter.Create(portalPath, [new JazminColumn("n", JazminType.Int)], new JazminWriteOptions
+{
+    Files =
+    [
+        new JazminFileInput("index.html", System.Text.Encoding.UTF8.GetBytes("<!doctype html><p>Statement</p>")),
+        new JazminFileInput("logo.bin", Enumerable.Range(0, 1000).Select(i => (byte)i).ToArray()),
+    ],
+    Package = new JazminPackage { Entry = "index.html" },
+}))
+    writer.WriteValues(1L);
+
+var portalHtmlPath = Path.Combine(dir, "portal.html");
+File.WriteAllText(portalHtmlPath, JazminFile.PortableHtml(portalPath)); // one HTML file, opens from disk offline
+
+using var portalReader = JazminReader.Open(portalPath);
+var handler50 = new JazminFileHandler(portalReader);
+var range50 = handler50.Handle("logo.bin", new JazminFileRequest { Range = "bytes=0-99" }); // 206, 100 bytes from the block
+var page50 = handler50.Handle("index.html");                                                // 200 text/html, document policy set
+var clean50 = JazminPageSettings.Check(JsonNode.Parse("""{ "format": "A4", "landscape": true }""")!); // untrusted -> clean copy
+Console.WriteLine($"50. portal.html ~{new FileInfo(portalHtmlPath).Length / 1024:0} KB; logo.bin range {range50.Status} ({range50.Headers["content-length"]} bytes); index.html {page50.Status} {(page50.Headers.ContainsKey("content-security-policy") ? "+policy" : "")}; settings {clean50.ToJsonString()}");
+// 50. portal.html ~483 KB; logo.bin range 206 (100 bytes); index.html 200 +policy; settings {"format":"A4","landscape":true}
+
 Directory.Delete(dir, true);
 
 /// <summary>
