@@ -131,6 +131,8 @@ with jazmin.open(FIXTURES / "js-plain.jzm") as reader:
         print("  ", str(reader.to_arrow({"country": "ZA"}, select=["id", "score", "joined"]).schema).replace("\n", ", "))
     except ImportError as error:
         print("  ", error)
+    # A live-row window by position, as an Arrow stream, for a data grid: the same as to_arrow_ipc(offset, limit).
+    print("   get_rows(start=5, count=10): a 10-live-row window is", len(reader.get_rows(start=5, count=10)), "bytes")
 
 print("14. Embedded files behind locks: a password opens one lock, and the owner key opens them all")
 with jazmin.open(FIXTURES / "js-locks-access.jzm", key=SECRETS["bob"]) as reader:

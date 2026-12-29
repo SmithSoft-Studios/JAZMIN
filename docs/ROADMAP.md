@@ -120,7 +120,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    (live-row positions, the same bytes; **not** a generalization of the stored-index `arrow_row` / `jazmin_get_row`,
    which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. The Python, Java (J-12
    `getRows`) and .NET bindings add `get_rows(table, start, count)` on it next (see docs/TASKS.md); the Arrow interop
-   row stays as it is until they do.
+   row stays as it is until they do. **Python now has it:** `Reader.get_rows(start=, count=)`, a thin convenience over
+   `to_arrow_ipc(offset, limit)` with the same live-row semantics (Python's reader is bound to one table, so it takes
+   no table argument). Python's Arrow interop cell was already ✅; this is naming/API consistency, not a new capability.
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 

@@ -21,6 +21,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   deletions — the two are not interchangeable. The Python, Java and .NET bindings follow with `get_rows(table,
   start, count)` (docs/TASKS.md). IO only, no format change — the Arrow IPC bytes are external; the C ABI is additive
   (ABI version unchanged), and `docs/design/arrow-window.md` records "No format change."
+- **Python package: a positioned window of rows (`Reader.get_rows`), a convenience over query offset/limit.** The
+  reader gains `get_rows(*, start, count) -> bytes`: the `count` **live** rows beginning at the `start`-th live row,
+  as one Arrow IPC stream, matching the other bindings (core `arrow_rows`, C `jazmin_get_rows`, .NET `GetRows`, Java
+  `getRows`). It is exactly `reader.to_arrow_ipc(offset=start, limit=count)` — the same schema, rows, order, column
+  semantics and bytes — so these are logical (live-row) positions: deleted rows are not counted and not given, as a
+  query's `offset` and `limit` are, unlike `get`, which takes a stored row number. A `start` at or past the live row
+  count gives a valid empty stream; `count` is clamped to the live rows from `start` on, so an overrun never fails,
+  and `count == 0` gives an empty stream. IO only, naming/API consistency — no format change and no new read
+  behaviour (it reuses the existing query path).
 - **Rust core: transactions and a batched-append engine (several calls as one append).** The core gains
   `jazmin::begin_append(path, options) -> Transaction` (`insert`/`upsert`/`delete`/`commit`/`rollback`), which
   collects calls in memory and writes them as one append on `commit` — all of them or none, one pair of flushes to
