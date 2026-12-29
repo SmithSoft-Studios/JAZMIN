@@ -387,8 +387,8 @@ public final class Jazmin {
     }
 
     /**
-     * Starts a transaction, wiping the options' secrets afterwards unless {@code keepSecrets}. A group writer
-     * ({@link #openWriter}) keeps them: it opens a transaction per batch from the one options object, and wipes the
+     * Starts a transaction, wiping the options' secrets afterwards when {@code wipeSecrets}. A group writer
+     * ({@link #openWriter}) passes false: it opens a transaction per batch from the one options object, and wipes the
      * secrets itself when it is closed.
      */
     static JazminTransaction beginAppend(Path path, AppendOptions given, boolean wipeSecrets) throws IOException {
