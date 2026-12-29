@@ -3556,6 +3556,15 @@ impl Table {
         crate::shape::schema(&self.columns, shape, &columns_of)
     }
 
+    /// A JSON Schema (draft 2020-12), as a [`Json`] object, describing one row of this table from its columns (spec
+    /// 5.4): a property per column, nested lists and objects walked, every non-nullable column in `required`, and a
+    /// nullable column (or a float, which is null when not finite) with null added to its type. Derived from the
+    /// columns the key sees, so no row is read and no shape is checked: it is infallible. Matches `reader.jsonSchema()`
+    /// (JavaScript) and `JazminReader.JsonSchema()` (.NET) byte-for-byte.
+    pub fn json_schema(&self) -> Json {
+        crate::shape::row_schema(&self.columns)
+    }
+
     fn write_shape(&self, shape: &Json, options: &ShapeOptions, root: Option<&str>, out: &mut dyn std::io::Write) -> Result<()> {
         // Every table of the file, opened with the same key, for a shape with links: the key's partitions and
         // column groups apply to the linked rows too.

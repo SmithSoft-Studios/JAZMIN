@@ -930,6 +930,16 @@ impl Reader {
         json_value(py, &schema)
     }
 
+    /// A JSON Schema (draft 2020-12), as a dict, describing one row of this table from its columns (spec 5.4): a
+    /// property per column, nested lists and objects walked, every non-nullable column in `required`, and a nullable
+    /// column (or a float, which is null when not finite) with null added to its type. Derived from the columns the
+    /// key sees: no row is read and no shape is checked. The same schema in every JAZMIN library.
+    fn json_schema<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let (_file, table) = self.open_table()?;
+        let schema = py.detach(|| table.json_schema());
+        json_value(py, &schema)
+    }
+
     /// The rows as CSV (spec 10.2, RFC 4180): a header of the columns' names, then a record for each row. Given
     /// as text; with `path` it is written to that file as UTF-8, a block at a time whatever the number of rows, and
     /// the number of rows is given. `filter`, `select`, `offset`, `limit` and `reverse` choose the rows and columns

@@ -1572,6 +1572,35 @@ fn nullable_schema(schema: Json) -> Json {
     }
 }
 
+/// A JSON Schema (draft 2020-12) describing one row of a table from its columns (spec 5.4): a property per column,
+/// nested lists and objects walked, non-nullable columns in `required`. A nullable column (and a float, which is null
+/// when not finite) has null added to its type, exactly as [`column_schema`]'s inner `part` does for a list's items
+/// and an object's fields. The same wrapper [`schema`] emits for a shape, so the library stays self-consistent, and
+/// the JavaScript and .NET libraries (`rowSchema`, `JazminReader.JsonSchema`) give the same text byte-for-byte.
+pub(crate) fn row_schema(columns: &[Column]) -> Json {
+    fn part(column: &Column) -> Json {
+        let schema = column_schema(column);
+        if column.nullable || column.column_type == Type::Float {
+            nullable_schema(schema)
+        } else {
+            schema
+        }
+    }
+    let properties = columns.iter().map(|column| (column.name.clone(), part(column))).collect();
+    let required = columns
+        .iter()
+        .filter(|column| !column.nullable)
+        .map(|column| Json::String(column.name.clone()))
+        .collect();
+    Json::Object(vec![
+        ("$schema".to_owned(), Json::String("https://json-schema.org/draft/2020-12/schema".to_owned())),
+        ("type".to_owned(), Json::String("object".to_owned())),
+        ("properties".to_owned(), Json::Object(properties)),
+        ("required".to_owned(), Json::Array(required)),
+        ("additionalProperties".to_owned(), Json::Bool(false)),
+    ])
+}
+
 /// The schema of one node. `columns` are the columns of the table the node reads (a link's item reads the linked
 /// table's). `may_be_empty`: the node's set may have no rows (the root, or an object nested in one), so a column's
 /// value may be null even when the column is not nullable.

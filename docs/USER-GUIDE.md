@@ -533,6 +533,28 @@ jazmin schema customers.jzm                 # the open table as a JSON Schema
 jazmin schema sales.jzm --table line_items  # another table of a multi-table file
 ```
 
+The Rust core, Python, C and Java give the **same** schema, byte-for-byte for every
+file. It is derived from the columns the key can see — no row is read:
+
+```python
+reader.json_schema()                          # Python: a dict (the open table)
+reader.table("line_items").json_schema()      # another table of a multi-table file
+```
+
+```rust
+let schema = reader.table(None)?.json_schema();   // Rust core: a jazmin::Json object
+```
+
+```java
+Map<String, Object> schema = reader.jsonSchema(null);           // Java: the first table
+Map<String, Object> items  = reader.jsonSchema("line_items");   // a named table
+```
+
+```c
+/* C: JSON text, freed by jazmin_buffer_free; table may be NULL for the first. */
+jazmin_json_schema(reader, "line_items", &buffer, &error);
+```
+
 **Generate code from a file (`--as cs|ts`).** The same command turns a table's
 columns into C# classes (for the .NET library's `Query<T>` / `DeserializeObject<T>`)
 or TypeScript interfaces (for what `find()` returns):

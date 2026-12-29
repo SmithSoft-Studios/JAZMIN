@@ -40,6 +40,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Export CSV / JSON / XML | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Export shapes (+ table links) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **shapeSchema (JSON Schema of a shape)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **jsonSchema (JSON Schema of a table's rows, J-8)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Update (full editing surface) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Append (insert/upsert/delete/grow/files/grant) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Progress / cancel on long writes** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -64,8 +65,8 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | — Host-specific — | | | | | | |
 | Page / server / PDF-render helpers (#569) | ✅ | ✅ | — | ✅ | — | — |
 | Viewer / browser reader | ✅ | — | — | — | — | — |
+| Schema codegen — C#/TS (`--as cs\|ts`, J-8) | ✅ | — | — | — | — | — |
 | — Net-new, missing everywhere — | | | | | | |
-| Schema as JSON Schema + codegen (J-8) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | File versions / "what changed" (#305) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 ## The gap program (parity first)
@@ -144,7 +145,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 
 ### Parallel track — agentic development (net-new, not gated on parity)
 
-- **J-8 schema + codegen** (JSON Schema per table, C#/TypeScript). Build in JS/.NET first, then port. No format gate.
+- **J-8 schema + codegen** (JSON Schema per table, C#/TypeScript). ✅ Done: JSON Schema (`jsonSchema`) on all six
+  surfaces (JS/.NET built it, then ported to core/Python/C/Java); C#/TypeScript codegen (`--as cs|ts`) stays a
+  JavaScript-CLI nicety. No format gate.
 - **File versions (#305 item 3):** `versions()`, open "as of", optional row hash chain — the "what did the AI change?"
   feature. **Design note first** (format change).
 
