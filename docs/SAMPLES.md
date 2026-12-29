@@ -23,6 +23,7 @@ viewer.
 | Queries with arrow functions (8.4) | 20 | | `tables.html` |
 | Exports to JSON, CSV and XML (CSV with another delimiter and line end in .NET's 5); paging (11, 9.7) | 4, 6 | 5 | the viewer's Export menu |
 | Rows as a JSON stream (11.2) | | 14 | |
+| Rows as an Arrow IPC stream; a windowed `GetRows` cursor (11.3) | | 49 | |
 | Newtonsoft-style settings (6.3) | | 11 | |
 | Streaming writer for large data (4.4, 6.5) | 5 | 4 | |
 | Async sources and reads (22) | 10 | 9 | |

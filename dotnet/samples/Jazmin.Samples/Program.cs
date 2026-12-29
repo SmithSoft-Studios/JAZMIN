@@ -1112,6 +1112,31 @@ board48.Dispose();
 cache48.Dispose();
 // 48. True 2 rows | 4, 4 | 4, 4 | 2 readers cached
 
+// --- 49. Arrow interop (USER-GUIDE 11.3): a query's rows as an Apache Arrow IPC stream, straight from the main package
+// (no dependency); one row by its stored index (GetRow) and a live-row window (GetRows, a convenience over the windowed
+// query); and an Arrow stream's rows written into a JAZMIN file. The optional Jazmin.Arrow package adds Apache.Arrow
+// Table/RecordBatch conversions over this same byte surface.
+var arrowPath = Path.Combine(dir, "arrow.jzm");
+using (var writer = JazminWriter.Create(arrowPath, [new JazminColumn("id", JazminType.Int) { Nullable = false }, new JazminColumn("name", JazminType.String), new JazminColumn("price", JazminType.Decimal)]))
+{
+    writer.WriteRow(new Dictionary<string, object?> { ["id"] = 1L, ["name"] = "Ann", ["price"] = "10.50" });
+    writer.WriteRow(new Dictionary<string, object?> { ["id"] = 2L, ["name"] = "Ben", ["price"] = "7.25" });
+    writer.WriteRow(new Dictionary<string, object?> { ["id"] = 3L, ["name"] = "Cal", ["price"] = "0.99" });
+}
+var copyPath = Path.Combine(dir, "arrow-copy.jzm");
+using (var reader = JazminReader.Open(arrowPath))
+{
+    byte[] ipc = reader.ToArrowIpc(JazminFilter.Gte("id", 2L)); // the rows of a query, as Apache Arrow IPC bytes
+    var (arrowColumns, arrowRows) = JazminArrow.ReadRows(ipc);  // and read back, columns taken from the schema
+    byte[] one = reader.GetRow(0);                              // one row by its stored index, as a one-row stream
+    var (_, windowRows) = JazminArrow.ReadRows(reader.GetRows(1, 2)); // a live-row window: rows 1..2 (like Offset/Limit)
+    using (var writer = JazminWriter.Create(copyPath, JazminArrow.ArrowColumns(reader.ToArrowIpc())))
+        writer.WriteArrow(reader.ToArrowIpc());                // an Arrow stream's rows written into a new file
+    Console.WriteLine($"49. {ipc.Length} IPC bytes for {arrowRows.Count()} row(s) of [{string.Join(", ", arrowColumns.Select(c => c.Name))}]; GetRow(0) {one.Length} bytes; window [{string.Join(", ", windowRows.Select(r => r["name"]))}]");
+}
+using (var copy = JazminReader.Open(copyPath))
+    Console.WriteLine($"    round-tripped {copy.RowCount} rows; first: {copy.Get(0)["name"]} {copy.Get(0)["price"]}");
+
 Directory.Delete(dir, true);
 
 /// <summary>

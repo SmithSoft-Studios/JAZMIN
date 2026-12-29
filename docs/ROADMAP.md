@@ -59,7 +59,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Saved shapes (write / list / use by name) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Arrow interop | — | 🔶 | ✅ | ✅ | ✅ | 🔶 |
+| Arrow interop | — | ✅ | ✅ | ✅ | ✅ | 🔶 |
 | **Reader refresh / changed / cache** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | — Host-specific — | | | | | | |
 | Page / server / PDF-render helpers (#569) | ✅ | 🔶 | — | ❌ | — | — |

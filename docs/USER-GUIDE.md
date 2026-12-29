@@ -2275,6 +2275,52 @@ while (json.Read())
   (120 million tokens) at 62 MB, and `DeserializeAsyncEnumerable` over the
   stream 13 s at 70 MB.
 
+### 11.3 Rows as an Arrow IPC stream (.NET)
+
+A query's rows can be read as an [Apache Arrow](https://arrow.apache.org/) IPC stream straight from the main `Jazmin`
+package, which **depends on nothing** — the bytes are the Apache Arrow columnar format (version 1, metadata version 5),
+the same the Rust core, Python and C libraries read and write, so a .NET-written stream parses in pyarrow, polars or
+DuckDB, and a stream any of them wrote is read here. This mirrors Python's `to_arrow_ipc`.
+
+```csharp
+using Jazmin;
+
+using var reader = JazminReader.Open("people.jzm");
+
+// A query's rows as Arrow IPC bytes. Same controls as Find: filter, Select, Offset, Limit, Reverse.
+byte[] ipc = reader.ToArrowIpc(JazminFilter.Eq("country", "ZA"), new() { Select = ["id", "score"] });
+
+// Read an Arrow stream's rows back (columns taken from the schema, or pass your own).
+var (columns, rows) = JazminArrow.ReadRows(ipc);
+IReadOnlyList<JazminColumn> fromSchema = JazminArrow.ArrowColumns(ipc);   // column discovery only
+
+// GetRow(row) is the stored-index single-row primitive (it throws on an out-of-range or deleted index).
+byte[] one = reader.GetRow(42);
+// GetRows is a live-row window — a convenience over the windowed query (the count live rows from the start-th live
+// row, as ToArrowIpc with Offset/Limit). Logical, not stored-index: deleted rows are skipped.
+byte[] page = reader.GetRows(start: 1000, count: 100);   // start past the last live row → an empty stream; count is clamped
+
+// Write an Arrow stream's rows into a new file, or into an append/update's Insert.
+using var writer = JazminWriter.Create("copy.jzm", JazminArrow.ArrowColumns(ipc));
+writer.WriteArrow(ipc);
+```
+
+With `masked: "merge"` each masked column (section 15.7) is one column as viewers show it, as `ExportView` gives it;
+`revealMasked` / `revealOnly` say which unlocked ones give their values. The type mapping is the same table as Python's
+(section 27.5): `datetime` → `timestamp[ms, tz=UTC]`, `decimal` → a `string` with the field metadata `jazmin:type` =
+`decimal`, `json` → a `string` with the extension type `arrow.json`, `list`/`object` → Arrow `list`/`struct`.
+
+The optional **`Jazmin.Arrow`** package adds conversions to and from Apache.Arrow's own objects, layered over this raw
+byte surface (it references the `Apache.Arrow` NuGet; the main package does not):
+
+```csharp
+using Jazmin.Arrow;
+
+Apache.Arrow.Table table = reader.ToArrow();             // or ToArrowBatches(...) for RecordBatches
+var (cols, rows) = ArrowInterop.FromArrow(table);        // an Apache.Arrow table's rows for a writer/append/update
+writer.WriteArrow(table);                                // or straight into an open writer
+```
+
 ---
 
 ## 12. Errors and troubleshooting
