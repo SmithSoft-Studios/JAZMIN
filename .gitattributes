@@ -6,5 +6,7 @@ spec/fixtures/publisher/log/*.txt text eol=lf
 spec/conformance/codegen/*.cs text eol=lf
 spec/conformance/codegen/*.ts text eol=lf
 go/**/*.go text eol=lf
+go/**/go.mod text eol=lf
+go/**/go.sum text eol=lf
 go/go.mod text eol=lf
 go/go.sum text eol=lf
