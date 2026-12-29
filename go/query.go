@@ -13,6 +13,7 @@ type Query struct {
 	limit       *int64
 	reverse     bool
 	maskedMerge bool
+	reveal      any
 }
 
 // NewQuery returns an empty query (every row and column of the first table).
@@ -64,6 +65,14 @@ func (q *Query) MaskedAsOne() *Query {
 	return q
 }
 
+// Reveal, with MaskedAsOne, says which unlocked columns give their real values: true (the default), false (every
+// masked column shows its mask even where its lock is open), or a list of column names (only those reveal). Pass a
+// bool or a []string.
+func (q *Query) Reveal(which any) *Query {
+	q.reveal = which
+	return q
+}
+
 // marshal builds the query_json the C interface takes, or "" when the query constrains nothing.
 func (q *Query) marshal() (string, error) {
 	if q == nil {
@@ -87,6 +96,9 @@ func (q *Query) marshal() (string, error) {
 	}
 	if q.maskedMerge {
 		body["masked"] = "merge"
+	}
+	if q.reveal != nil {
+		body["reveal"] = q.reveal
 	}
 	if len(body) == 0 {
 		return "", nil

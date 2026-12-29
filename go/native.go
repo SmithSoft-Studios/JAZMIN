@@ -42,6 +42,10 @@ type native struct {
 	streamFree   func(stream uintptr)
 	getRow       func(reader uintptr, table *byte, row uint64, out *cBuffer, errOut *uintptr) int32
 	verify       func(reader uintptr, out *cBuffer, errOut *uintptr) int32
+	export       func(reader uintptr, table, shapeJSON, optionsJSON *byte, out *cBuffer, errOut *uintptr) int32
+	readFile     func(reader uintptr, path *byte, start, end uint64, out *cBuffer, errOut *uintptr) int32
+	arrowColumns func(data []byte, length uint64, out *cBuffer, errOut *uintptr) int32
+	unlock       func(reader uintptr, lock, password, unlockToken *byte, errOut *uintptr) int32
 }
 
 var (
@@ -92,6 +96,10 @@ func load() (*native, error) {
 	purego.RegisterLibFunc(&n.streamFree, handle, "jazmin_stream_free")
 	purego.RegisterLibFunc(&n.getRow, handle, "jazmin_get_row")
 	purego.RegisterLibFunc(&n.verify, handle, "jazmin_verify")
+	purego.RegisterLibFunc(&n.export, handle, "jazmin_export")
+	purego.RegisterLibFunc(&n.readFile, handle, "jazmin_read_file")
+	purego.RegisterLibFunc(&n.arrowColumns, handle, "jazmin_arrow_columns")
+	purego.RegisterLibFunc(&n.unlock, handle, "jazmin_unlock")
 	return n, nil
 }
 

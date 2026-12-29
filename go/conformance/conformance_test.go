@@ -2,13 +2,16 @@ package conformance
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,9 +29,9 @@ import (
 // spec is the spec/ directory, relative to this module (go/conformance).
 var spec = filepath.Join("..", "..", "spec")
 
-// readingLevels are the levels this runner covers so far. shared, files, signed and merged need masks, locks, shapes
-// and signatures, and come in a later change.
-var readingLevels = []string{"plain", "query", "encrypted"}
+// readingLevels are the levels this runner covers so far. signed needs the test-only publisher roots and comes in a
+// later change.
+var readingLevels = []string{"plain", "query", "encrypted", "shared", "files", "merged"}
 
 // TestConformance runs every case of the covered reading levels, each file opened by its path.
 func TestConformance(t *testing.T) {
@@ -61,6 +64,7 @@ type aCase struct {
 	table  string
 	open   map[string]any
 	do     map[string]any
+	doRaw  map[string]json.RawMessage // the "do" members as written, so an export shape keeps its key order
 	expect map[string]any
 }
 
@@ -71,20 +75,30 @@ func loadCases(t *testing.T, path string) []aCase {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	var file struct {
-		Cases []map[string]any `json:"cases"`
+		Cases []json.RawMessage `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatalf("parsing %s: %v", path, err)
 	}
 	var out []aCase
-	for _, one := range file.Cases {
+	for _, rawCase := range file.Cases {
+		var one map[string]any
+		if err := json.Unmarshal(rawCase, &one); err != nil {
+			t.Fatalf("parsing a case in %s: %v", path, err)
+		}
 		resolved := resolve(t, one).(map[string]any)
+		// Keep the "do" members as written: json.Unmarshal into a map loses key order, which an export shape needs.
+		var rawFields struct {
+			Do map[string]json.RawMessage `json:"do"`
+		}
+		_ = json.Unmarshal(rawCase, &rawFields)
 		out = append(out, aCase{
 			id:     str(resolved["id"]),
 			files:  strList(resolved["files"]),
 			table:  str(resolved["table"]),
 			open:   asMap(resolved["open"]),
 			do:     asMap(resolved["do"]),
+			doRaw:  rawFields.Do,
 			expect: asMap(resolved["expect"]),
 		})
 	}
@@ -173,6 +187,13 @@ func runCase(t *testing.T, fixture string, c aCase) {
 		t.Fatalf("[%s] Open: %v", fixture, err)
 	}
 	defer reader.Close()
+	if err := applyUnlocks(reader, c.open); err != nil {
+		if hasErr {
+			requireKind(t, fixture, err, wantErr)
+			return
+		}
+		t.Fatalf("[%s] unlock: %v", fixture, err)
+	}
 
 	table := c.table
 	if table == "" {
@@ -205,6 +226,43 @@ func runCase(t *testing.T, fixture string, c aCase) {
 		var result map[string]any
 		result, opErr = reader.Verify()
 		got, want = project(result, asMap(c.expect["verify"])), c.expect["verify"]
+	case "shape":
+		got, opErr = shapeOp(reader, table, c.do, c.doRaw["shape"])
+		want = c.expect
+	case "files":
+		got, opErr = filesOp(reader)
+		want = c.expect
+	case "actions":
+		got, opErr = actionsOp(reader, str(c.do["path"]))
+		want = c.expect
+	case "locks":
+		got, opErr = listViewOp(reader, "locks")
+		want = c.expect
+	case "shapes":
+		got, opErr = listViewOp(reader, "shapes")
+		want = c.expect
+	case "package":
+		got, opErr = packageOp(reader)
+		want = c.expect
+	case "masked":
+		got, opErr = maskedOp(reader, table)
+		want = c.expect
+	case "access":
+		got, opErr = accessOp(reader, table)
+		want = c.expect
+	case "merged":
+		got, opErr = mergedOp(reader, c.do, table)
+		want = c.expect
+	case "read-file":
+		got, opErr = readFileWholeOp(reader, str(c.do["path"]))
+		want = c.expect
+	case "read-file-range":
+		end := jazmin.ReadWhole
+		if v, ok := c.do["end"]; ok {
+			end = uint64(number(v))
+		}
+		got, opErr = readFileRangeOp(reader, str(c.do["path"]), uint64(number(c.do["start"])), end)
+		want = c.expect
 	default:
 		t.Fatalf("[%s] %s: unsupported op %q", fixture, c.id, op)
 	}
@@ -229,6 +287,9 @@ func readAll(path string, c aCase) error {
 		return err
 	}
 	defer reader.Close()
+	if err := applyUnlocks(reader, c.open); err != nil {
+		return err
+	}
 	file, err := reader.Describe()
 	if err != nil {
 		return err
@@ -505,8 +566,15 @@ func openOptions(open map[string]any) []jazmin.Option {
 	if token, ok := open["unlockToken"].(string); ok {
 		opts = append(opts, jazmin.WithUnlockToken(token))
 	}
-	body := map[string]any{}
+	// The suite only reads, so it keeps no record of a key's last use (spec, "The clock"); without it the test
+	// machine's clock would trip the rollback check against a key whose stored last access is in the future.
+	body := map[string]any{"accessState": false}
 	if now, ok := open["now"]; ok {
+		if text, isText := now.(string); isText {
+			if moment, err := time.Parse(time.RFC3339, text); err == nil {
+				now = moment.UnixMilli() // the option takes milliseconds since 1970, the case an ISO time
+			}
+		}
 		body["now"] = now
 	}
 	if state, ok := open["accessState"]; ok {
@@ -517,6 +585,17 @@ func openOptions(open map[string]any) []jazmin.Option {
 		opts = append(opts, jazmin.WithOpenOptions(string(raw)))
 	}
 	return opts
+}
+
+// applyUnlocks opens each lock the case's "open" lists, after the reader is open (spec 7.6, 6.8).
+func applyUnlocks(reader *jazmin.Reader, open map[string]any) error {
+	for _, item := range asSlice(open["unlock"]) {
+		lock := asMap(item)
+		if err := reader.Unlock(str(lock["lock"]), str(lock["password"]), str(lock["unlockToken"])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // requireKind checks that err is the suite's kind of error.
@@ -572,6 +651,336 @@ func project(got, want map[string]any) map[string]any {
 		out[key] = got[key]
 	}
 	return out
+}
+
+// shapeOp runs an export shape (spec 10.4) and returns {"json": …} or {"xml": …}, the text the shape produced.
+func shapeOp(reader *jazmin.Reader, table string, do map[string]any, raw json.RawMessage) (any, error) {
+	shapeValue := do["shape"]
+	if len(raw) == 0 {
+		raw, _ = json.Marshal(shapeValue) // only when the shape came from a $ref, which keeps no order of its own
+	}
+	exportTable := table
+	if _, isName := shapeValue.(string); isName {
+		exportTable = "" // a saved shape reads the table it was saved for
+	}
+	options := map[string]any{}
+	for _, key := range []string{"filter", "format", "pretty", "root"} {
+		if value, ok := do[key]; ok {
+			options[key] = value
+		}
+	}
+	optionsJSON := ""
+	if len(options) > 0 {
+		b, _ := json.Marshal(options)
+		optionsJSON = string(b)
+	}
+	out, err := reader.Export(exportTable, string(raw), optionsJSON)
+	if err != nil {
+		return nil, err
+	}
+	if format, _ := do["format"].(string); format == "xml" {
+		return map[string]any{"xml": comparableXML(string(out))}, nil
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, out); err != nil {
+		return nil, err
+	}
+	return map[string]any{"json": compact.String()}, nil // compact, but key order kept
+}
+
+var (
+	xmlToken     = regexp.MustCompile(`<\?[^>]*\?>|<[^>"]*(?:"[^"]*"[^>"]*)*>|[^<]+`)
+	xmlReference = regexp.MustCompile(`&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);`)
+	xmlAttribute = regexp.MustCompile(`[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)"`)
+	xmlName      = regexp.MustCompile(`[^ \t\r\n]+`)
+	xmlLineEnd   = regexp.MustCompile(`\r\n|[\t\r\n]`)
+	xmlNamed     = map[string]string{"amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'"}
+	xmlEscape    = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;")
+)
+
+// comparableXML reduces exported XML to the one form the suite stores (README, "The XML of a shape"): no declaration,
+// no whitespace-only text (a pretty printer's indentation), each tag's attributes in place, and every text or
+// attribute value made what an XML reader gives for it (references resolved, line ends normalised) then escaped the
+// one way. A pretty printer and a compact one then compare equal.
+func comparableXML(x string) string {
+	var out strings.Builder
+	for _, t := range xmlToken.FindAllString(x, -1) {
+		switch {
+		case strings.HasPrefix(t, "<?"):
+			continue
+		case t[0] != '<':
+			if strings.Trim(t, " \t\r\n") != "" {
+				out.WriteString(xmlText(t, false))
+			}
+		case t[1] == '/':
+			out.WriteString("</" + strings.Trim(t[2:len(t)-1], " \t\r\n") + ">")
+		default:
+			empty := strings.HasSuffix(t, "/>")
+			end := len(t) - 1
+			if empty {
+				end = len(t) - 2
+			}
+			inner := t[1:end]
+			name := xmlName.FindString(inner)
+			out.WriteString("<" + name)
+			for _, a := range xmlAttribute.FindAllStringSubmatch(inner, -1) {
+				out.WriteString(" " + a[1] + `="` + xmlText(a[2], true) + `"`)
+			}
+			out.WriteString(">")
+			if empty {
+				out.WriteString("</" + name + ">")
+			}
+		}
+	}
+	return out.String()
+}
+
+// xmlText makes a text or attribute value what an XML reader gives for it as written (XML 1.0, 2.11 and 3.3.3): a
+// line end becomes a line feed, and in an attribute a tab or a line end becomes a space; then references resolve (a
+// carriage return meant to survive is written as one, so it comes back here). The result is escaped the one way.
+func xmlText(written string, attribute bool) string {
+	var part string
+	if attribute {
+		part = xmlLineEnd.ReplaceAllString(written, " ")
+	} else {
+		part = strings.ReplaceAll(strings.ReplaceAll(written, "\r\n", "\n"), "\r", "\n")
+	}
+	decoded := xmlReference.ReplaceAllStringFunc(part, func(match string) string {
+		entity := xmlReference.FindStringSubmatch(match)[1]
+		if entity[0] != '#' {
+			return xmlNamed[entity]
+		}
+		var code int64
+		if entity[1] == 'x' {
+			code, _ = strconv.ParseInt(entity[2:], 16, 32)
+		} else {
+			code, _ = strconv.ParseInt(entity[1:], 10, 32)
+		}
+		return string(rune(code))
+	})
+	return xmlEscape.Replace(decoded)
+}
+
+// filesOp lists the stored files as the suite writes them: path, type, size, sha256 and lock when there is one.
+func filesOp(reader *jazmin.Reader) (any, error) {
+	list, err := jsonArray(reader, "files")
+	if err != nil {
+		return nil, err
+	}
+	files := []any{}
+	for _, item := range list {
+		f := item.(map[string]any)
+		one := map[string]any{"path": f["path"], "type": f["type"], "size": f["size"], "sha256": f["sha256"]}
+		if lock, ok := f["lock"]; ok {
+			one["lock"] = lock
+		}
+		files = append(files, one)
+	}
+	return map[string]any{"files": files}, nil
+}
+
+// actionsOp returns one stored file's actions; a path that is not among the files is a validation error.
+func actionsOp(reader *jazmin.Reader, path string) (any, error) {
+	list, err := jsonArray(reader, "files")
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range list {
+		f := item.(map[string]any)
+		if str(f["path"]) == path {
+			return map[string]any{"actions": f["actions"]}, nil
+		}
+	}
+	return nil, jazmin.ErrValidation
+}
+
+// listViewOp returns a whole describe view ("locks" or "shapes") as {what: [...]}.
+func listViewOp(reader *jazmin.Reader, what string) (any, error) {
+	list, err := jsonArray(reader, what)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{what: list}, nil
+}
+
+// packageOp returns the document's viewer settings, or null.
+func packageOp(reader *jazmin.Reader) (any, error) {
+	raw, err := reader.DescribeJSON("package")
+	if err != nil {
+		return nil, err
+	}
+	var pkg any
+	if err := json.Unmarshal(raw, &pkg); err != nil {
+		return nil, err
+	}
+	return map[string]any{"package": pkg}, nil
+}
+
+// maskedOp lists the table's masked columns (spec 7.6.8), each without its "table" member.
+func maskedOp(reader *jazmin.Reader, table string) (any, error) {
+	list, err := jsonArray(reader, "masked")
+	if err != nil {
+		return nil, err
+	}
+	masked := []any{}
+	for _, item := range list {
+		m := item.(map[string]any)
+		if str(m["table"]) != table {
+			continue
+		}
+		one := map[string]any{}
+		for key, value := range m {
+			if key != "table" {
+				one[key] = value
+			}
+		}
+		masked = append(masked, one)
+	}
+	return map[string]any{"masked": masked}, nil
+}
+
+// accessOp reshapes the "access" view into the flat form the suite compares (spec 7.6.5): the per-table fields of the
+// case's table at the top level, and either the owner's grants and group columns or the access key's own facts.
+func accessOp(reader *jazmin.Reader, table string) (any, error) {
+	raw, err := reader.DescribeJSON("access")
+	if err != nil {
+		return nil, err
+	}
+	var info map[string]any
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return map[string]any{"access": nil}, nil
+	}
+	var te map[string]any
+	for _, t := range info["tables"].([]any) {
+		tm := t.(map[string]any)
+		if str(tm["table"]) == table {
+			te = tm
+		}
+	}
+	visible := append([]any{}, asSlice(info["visiblePartitions"])...)
+	sort.Slice(visible, func(a, b int) bool { return str(visible[a]) < str(visible[b]) })
+	access := map[string]any{
+		"isOwner":             info["isOwner"],
+		"partitionBy":         te["partitionBy"],
+		"columnGroups":        te["columnGroups"],
+		"visiblePartitions":   visible,
+		"visibleColumnGroups": te["visibleColumnGroups"],
+	}
+	if info["isOwner"] == true {
+		access["grants"] = orEmptyArray(info["grants"])
+		access["groupColumns"] = orEmptyObject(te["groupColumns"])
+	} else {
+		access["keyId"] = info["keyId"]
+		access["online"] = info["online"]
+		if v, ok := info["expires"]; ok {
+			access["expires"] = v
+		}
+		if v, ok := info["edit"]; ok {
+			access["edit"] = v
+		}
+		if v, ok := info["editLost"]; ok && v == true {
+			access["editLost"] = true
+		}
+	}
+	return map[string]any{"access": access}, nil
+}
+
+// mergedOp reads a table with each masked column as one column (spec 7.6.8): the columns the stream declares, and its
+// rows decoded with those columns (a masked column comes back as text).
+func mergedOp(reader *jazmin.Reader, do map[string]any, table string) (any, error) {
+	merge := query(do, table).MaskedAsOne()
+	if reveal, ok := do["reveal"]; ok {
+		merge.Reveal(reveal)
+	}
+	stream, err := reader.Query(merge)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	whole, err := io.ReadAll(stream)
+	if err != nil {
+		return nil, err
+	}
+	specs, err := jazmin.ArrowColumns(whole)
+	if err != nil {
+		return nil, err
+	}
+	tableCols, err := columnsOf(reader, table)
+	if err != nil {
+		return nil, err
+	}
+	columns := []any{}
+	decodeCols := map[string]jazmin.Column{}
+	for _, spec := range specs {
+		columns = append(columns, map[string]any{"name": spec.Name, "type": spec.Type})
+		if own, ok := tableCols[spec.Name]; ok && own.Type == spec.Type {
+			decodeCols[spec.Name] = own
+		} else {
+			decodeCols[spec.Name] = jazmin.Column{Name: spec.Name, Type: spec.Type, Nullable: true}
+		}
+	}
+	decoded, err := decode(decodeCols, whole)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"merged": map[string]any{"columns": columns, "rows": decoded}}, nil
+}
+
+// readFileWholeOp reads a whole stored file and reports its size and SHA-256 (the whole read also checks the SHA-256).
+func readFileWholeOp(reader *jazmin.Reader, path string) (any, error) {
+	bytesRead, err := reader.ReadFile(path, 0, jazmin.ReadWhole)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(bytesRead)
+	return map[string]any{"file": map[string]any{"size": float64(len(bytesRead)), "sha256": hex.EncodeToString(sum[:])}}, nil
+}
+
+// readFileRangeOp reads part of a stored file and returns the bytes, base64-encoded.
+func readFileRangeOp(reader *jazmin.Reader, path string, start, end uint64) (any, error) {
+	bytesRead, err := reader.ReadFile(path, start, end)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"bytes": base64.StdEncoding.EncodeToString(bytesRead)}, nil
+}
+
+// jsonArray parses a describe view ("files", "locks", "masked", "shapes") as a JSON array, empty when the view is null.
+func jsonArray(reader *jazmin.Reader, what string) ([]any, error) {
+	raw, err := reader.DescribeJSON(what)
+	if err != nil {
+		return nil, err
+	}
+	var list []any
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []any{}
+	}
+	return list, nil
+}
+
+func asSlice(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+func orEmptyArray(v any) any {
+	if v == nil {
+		return []any{}
+	}
+	return v
+}
+
+func orEmptyObject(v any) any {
+	if v == nil {
+		return map[string]any{}
+	}
+	return v
 }
 
 // Small helpers for reading the generic JSON of a case.

@@ -131,6 +131,67 @@ func (r *Reader) describeRaw(what string) ([]byte, error) {
 	return r.n.takeBytes(&buf), nil
 }
 
+// DescribeJSON returns, as raw JSON, one view the file gives of itself: "file", "files", "locks", "masked", "access",
+// "package" or "shapes" (jazmin_describe). Programs that want typed values use Describe and the other accessors; this
+// is the low-level view, the same JSON every binding returns.
+func (r *Reader) DescribeJSON(what string) ([]byte, error) {
+	return r.describeRaw(what)
+}
+
+// ReadWhole, as the end of ReadFile, reads a stored file to its end.
+const ReadWhole = ^uint64(0)
+
+// Unlock opens a lock for as long as the reader is open, with a password, an unlock token ("jzf1-…") or both, as the
+// lock's kind requires (see the "locks" view of DescribeJSON). Its stored files can then be read and its masked
+// columns become columns of their tables. Pass "" for a password or token that does not apply. Streams already open
+// keep the columns they started with.
+func (r *Reader) Unlock(lock, password, unlockToken string) error {
+	if r.handle == 0 {
+		return errClosed
+	}
+	cs := &cstrings{}
+	var errPtr uintptr
+	status := r.n.unlock(r.handle, cs.str(lock), cs.opt(password, password != ""), cs.opt(unlockToken, unlockToken != ""), &errPtr)
+	cs.keepAlive()
+	return r.n.check(status, errPtr)
+}
+
+// Export runs an export shape over a table's rows and returns its JSON or XML as bytes. shape is the shape object as
+// JSON, or the name of a saved shape as a JSON string ("\"invoice\"") — in which case table must be "". optionsJSON
+// may be "" or {"filter":…,"format":"json"|"xml","pretty":false,"root":"export"}.
+func (r *Reader) Export(table, shape, optionsJSON string) ([]byte, error) {
+	if r.handle == 0 {
+		return nil, errClosed
+	}
+	cs := &cstrings{}
+	var buf cBuffer
+	var errPtr uintptr
+	status := r.n.export(r.handle, cs.opt(table, table != ""), cs.str(shape), cs.opt(optionsJSON, optionsJSON != ""), &buf, &errPtr)
+	cs.keepAlive()
+	if err := r.n.check(status, errPtr); err != nil {
+		return nil, err
+	}
+	return r.n.takeBytes(&buf), nil
+}
+
+// ReadFile returns the bytes of a stored file from start up to, not including, end (ReadWhole for its end, which also
+// checks the whole file against its SHA-256). A path this key cannot see is a validation error; a locked file is
+// ErrFileLocked.
+func (r *Reader) ReadFile(path string, start, end uint64) ([]byte, error) {
+	if r.handle == 0 {
+		return nil, errClosed
+	}
+	cs := &cstrings{}
+	var buf cBuffer
+	var errPtr uintptr
+	status := r.n.readFile(r.handle, cs.str(path), start, end, &buf, &errPtr)
+	cs.keepAlive()
+	if err := r.n.check(status, errPtr); err != nil {
+		return nil, err
+	}
+	return r.n.takeBytes(&buf), nil
+}
+
 // Describe returns what the file says of itself: its tables, their columns, metadata and the rest (spec: the "file"
 // view of jazmin_describe), as far as this key may see.
 func (r *Reader) Describe() (*FileDescription, error) {
