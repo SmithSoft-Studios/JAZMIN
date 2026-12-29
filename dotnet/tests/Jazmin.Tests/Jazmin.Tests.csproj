@@ -15,6 +15,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- J-8 Part 2: the C# codegen goldens (from `jazmin schema` as cs) compile as part of the test build, so
+         CodegenTests can read each fixture through Query of the exact generated classes. -->
+    <Compile Include="..\..\..\spec\conformance\codegen\*.cs" Link="Generated\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Jazmin\Jazmin.csproj" />
     <ProjectReference Include="..\..\src\Jazmin.AspNetCore\Jazmin.AspNetCore.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" /><!-- AspNetCoreTests: a real server, no extra packages -->

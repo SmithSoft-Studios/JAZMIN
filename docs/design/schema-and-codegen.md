@@ -1,6 +1,7 @@
 # Design: a file's schema, as JSON Schema and as code (J-8)
 
-Status: **Part 1 (JSON Schema) implemented in JS and .NET**; Part 2 (code generation) planned.
+Status: **Part 1 (JSON Schema) implemented in JS and .NET**; **Part 2 (code generation) implemented in the JavaScript
+CLI** (`jazmin schema --as cs|ts`).
 This document is the reference for both libraries: the JSON Schema a file gives must be identical in
 each, and is **not** a format change — it is derived metadata, read from `reader.columns`, not anything
 written into the `.jzm` file. No change to `docs/rfc/`, the format or the cryptography.
@@ -93,35 +94,63 @@ writers' files for the same dataset map to the same named schema, and both libra
 JavaScript and .NET outputs are proved equal byte-for-byte for every fixture. Regenerate the golden from
 JavaScript if the dataset or the mapping changes.
 
-## 3. Part 2 — code generation (planned)
+## 3. Part 2 — code generation (implemented)
 
-Open decisions to settle before building:
+The generators are JavaScript (`js/src/codegen.js`: `toCSharp`, `toTypeScript`), built from a reader's public column
+tree (`reader.columns`), nested columns walked (spec 5.4). They emit source text only; nothing is read from the file
+beyond its columns, and nothing is written to it, so this is **not a format change**. The CLI prints the text:
+`jazmin schema <file> [--table name] --as cs|ts`.
 
 ### 3.1 C# classes (for `Query<T>` / `DeserializeObject<T>`)
 
 - **Type mapping** inverts `TypeMap.Infer`: `int`→`long`, `decimal`→`decimal`, `datetime`→`DateTime`,
   `binary`→`byte[]`, `bool`→`bool`, `float`→`double`, `string`→`string`, `json`→`JsonNode?`.
-- **Nullability**: a nullable column → `T?` (and a reference type stays nullable).
-- **Names**: when a column name is not already a valid matching C# identifier (casing, characters), emit
-  `[JazminProperty("col")]` on a PascalCase property so the name round-trips.
-- **Nesting**: a nested `object` column becomes its own class; a `list` becomes `IReadOnlyList<...>`.
-- Acceptance: the generated C# compiles and reads its fixture with `Query<T>`.
+- **Nullability**: a nullable column → `T?` (a value type becomes `Nullable<T>`, a reference type a nullable
+  annotation). A `json` column is always `JsonNode?` (a json value may be null).
+- **Names**: the property is the PascalCase of the column name. When that name does not, ignoring case, equal the
+  column name — so it would not bind through `TypeMap`'s exact-then-case-insensitive match — a
+  `[JazminProperty("<col>")]` is emitted (`first_name`→`FirstName` needs it; `id`→`Id` and `firstId`→`FirstId` do not).
+- **Nesting**: a nested `object` column becomes its own class (named from the column that holds it; a list's object
+  item from the list column's name; a duplicate name gets a numeric suffix); a `list` becomes `IReadOnlyList<...>`.
+- **Classes**: plain POCOs with a public parameterless constructor and public `{ get; set; }` auto-properties — the
+  reader's fast `Query<T>` materializer path.
+- **Top class name**: the PascalCase of the table name; an unnamed (default) table's is `Row`. `--name` overrides it.
+- **Usings and namespace**: only the `using`s a file needs (`System`, `System.Collections.Generic`,
+  `System.Text.Json.Nodes`, `Jazmin.Serialization`), and a namespace (default `Jazmin.Generated`, set with
+  `--namespace`). The file opens with `#nullable enable`, so it compiles whatever the project's nullable setting.
+- Acceptance: the generated C# compiles **and** reads its fixture with `Query<T>` (the .NET `CodegenTests` compile the
+  committed goldens into the test assembly and read each fixture back through them).
 
 ### 3.2 TypeScript interfaces (for what `find()` returns)
 
 - **Type mapping** follows what the reader actually returns: `int`→`number | bigint` (big ids come back
   as `bigint`), `decimal`→`string`, `datetime`→`Date`, `binary`→`Uint8Array`, `bool`→`boolean`,
   `float`→`number`, `string`→`string`, `json`→`unknown`.
-- **Nullability**: a nullable column → `| null`.
-- **Nesting**: `object`→a nested interface, `list`→`T[]`.
-- Acceptance: the generated types describe the objects `find()` yields.
+- **Nullability**: a nullable column → `| null` (a `json` column stays `unknown`, which already allows null).
+- **Nesting**: `object`→a nested `interface`, `list`→`T[]` (a union item is parenthesised, e.g. `(number | bigint)[]`).
+- **Names**: the property is kept as the column name, quoted when it is not a valid identifier (`"full name"`).
+- **Interface name**: the PascalCase of the table name (an unnamed table's is `Row`); every interface is exported.
+- Acceptance: the generated types describe the objects `find()` yields (`npm run typecheck` type-checks the goldens,
+  and `spec/conformance/codegen/assignable.ts` assigns a `find()`-shaped object to the interface for the plain and
+  nested fixtures).
 
 ### 3.3 CLI
 
-`jazmin schema --as cs | ts` (JavaScript CLI). Part 1 does not implement `--as`; `jazmin schema` prints
-the JSON Schema only.
+`jazmin schema <file> [--table name] --as cs|ts [--name Type] [--namespace ns]` (JavaScript CLI; there is no .NET CLI).
+Without `--as`, `jazmin schema` prints the JSON Schema only (Part 1).
+
+### 3.4 The goldens (the gate)
+
+`spec/conformance/codegen/` holds the generated goldens — `codegen.json` lists each `{fixture, table, name, namespace,
+cs, ts}` — generated from the JavaScript library (the reference). Covered: `js-plain` (scalars), `js-nested` (a nested
+object and list, to several depths), `js-tables` (its default `people` table and, with `--table`, `countries`), and
+`js-codegen-nested` (an underscore, a space and a hyphen in column names, every scalar type, and a nested object and
+list, to exercise `[JazminProperty]` and TypeScript quoting). `js/test/codegen.test.js` asserts the CLI prints each
+golden byte-for-byte; `dotnet/tests/Jazmin.Tests/CodegenTests.cs` compiles the `.cs` goldens and reads each fixture
+through `Query<T>`; `npm run typecheck` type-checks the `.ts` goldens. Regenerate the goldens from JavaScript if the
+mapping or a fixture changes (`node scripts/make-fixtures.js`, then re-run the CLI per `codegen.json`).
 
 ## 4. Scope
 
-Part 1 is JavaScript and .NET only. Porting `jsonSchema()` to the Rust core and the Python, C and Java
-bindings, and Part 2 (code generation), are later tasks (TASKS J-8).
+Part 1 is JavaScript and .NET only; Part 2 (code generation) is the JavaScript CLI only. Porting `jsonSchema()` to the
+Rust core and the Python, C and Java bindings is a later task (TASKS J-8).

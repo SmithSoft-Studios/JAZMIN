@@ -3,3 +3,5 @@
 *.png binary
 *.der binary
 spec/fixtures/publisher/log/*.txt text eol=lf
+spec/conformance/codegen/*.cs text eol=lf
+spec/conformance/codegen/*.ts text eol=lf

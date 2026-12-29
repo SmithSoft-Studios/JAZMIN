@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { JazminError, JazminFormatError, JazminKey, exportFile, importCSVFile, importJSONFile, importXMLFile, inspect, open, portableScript } from '../src/index.js';
+import { toCSharp, toTypeScript } from '../src/codegen.js';
 import { writeShape } from '../src/shape.js';
 import { verifyFiles } from './verify.mjs';
 
@@ -15,7 +16,7 @@ Usage: jazmin <command> [options]
 
 Commands:
   inspect <file>    What a file holds: format, encryption, tables, columns, rows, chunks, indexes
-  schema <file>     The table's rows as a JSON Schema (draft 2020-12), nested columns included
+  schema <file>     The table's rows as a JSON Schema (draft 2020-12), or C#/TypeScript source with --as
   query <file>      Rows matching a filter, as JSON lines, JSON or CSV, or in an export shape as JSON or XML
   explain <file>    How a query runs; with --analyze, what it read
   advise <file>     Layout advice: how many chunks a value spans, and a better sortedBy or chunkRows
@@ -33,11 +34,16 @@ Run "jazmin <command> --help" for a command's options.`,
 
 Prints a JSON description of the file, with the export shapes saved in it that the key can use. Without a key, an
 encrypted file shows only its format and flags.`,
-  schema: `Usage: jazmin schema <file> [--table <name>]
+  schema: `Usage: jazmin schema <file> [--table <name>] [--as cs|ts] [--name <Type>] [--namespace <ns>]
 
-Prints a JSON Schema (draft 2020-12) describing one row of the table, with nested list and object columns (spec
-5.4). The same schema the library's reader.jsonSchema() / JsonSchema() gives. Use --table to describe another table
-of a multi-table file.`,
+Without --as, prints a JSON Schema (draft 2020-12) describing one row of the table, with nested list and object
+columns (spec 5.4): the same schema the library's reader.jsonSchema() / JsonSchema() gives.
+
+With --as cs it prints C# classes for the .NET library's Query<T> / DeserializeObject<T>, and with --as ts
+TypeScript interfaces describing what find() returns. The types are built from the table's columns (nested columns
+walked, spec 5.4); nothing is read beyond them. The top type is named after the table (an unnamed table's is Row);
+--name overrides it. --namespace sets the C# namespace (default Jazmin.Generated); it is ignored for TypeScript.
+Use --table to describe another table of a multi-table file.`,
   query: `Usage: jazmin query <file> [--filter <json>] [--select a,b] [--offset n] [--limit n] [--format jsonl|json|csv] [--table <name>]
        jazmin query <file> --shape <name> | --shape-file <shape.json> [--filter <json>] [--format json|xml]
 
@@ -233,11 +239,17 @@ const commands = {
   },
 
   schema(args) {
-    const { values, positionals } = parse(args, { ...KEY_OPTIONS, table: { type: 'string' } });
+    const { values, positionals } = parse(args, { ...KEY_OPTIONS, table: { type: 'string' }, as: { type: 'string' }, name: { type: 'string' }, namespace: { type: 'string' } });
+    if (values.as !== undefined && !['cs', 'ts'].includes(values.as)) throw new UsageError('--as must be cs or ts');
     const file = fileArgument(positionals);
     const reader = openReader(file, values);
     try {
-      out(JSON.stringify(reader.jsonSchema(), null, 2));
+      if (values.as === undefined) {
+        out(JSON.stringify(reader.jsonSchema(), null, 2));
+        return;
+      }
+      const options = { name: values.name, namespace: values.namespace, table: reader.table };
+      process.stdout.write(values.as === 'cs' ? toCSharp(reader.columns, options) : toTypeScript(reader.columns, options));
     } finally {
       reader.close();
     }

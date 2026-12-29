@@ -1118,6 +1118,21 @@ export function issueUnlockToken(path: string, ownerKey: KeyInput, accessKey: Ja
 export function accessKeyOf(path: string, ownerKey: KeyInput, accessKey: JazminAccessKey | string): JazminAccessKey;
 /** Key service: every online grant's token, for services that store them. */
 export function listUnlockTokens(path: string, ownerKey: KeyInput): { keyId: string; label?: string; expires?: string; token: string }[];
+
+/**
+ * C# classes for a table's columns (reader.columns), for the .NET library's Query<T> / DeserializeObject<T> (J-8,
+ * docs/design/schema-and-codegen.md section 3). Returns the source text: a POCO per nested object, the top one first.
+ * `name` is the top class (default the PascalCase table name, or Row); `namespace` is the C# namespace (default
+ * Jazmin.Generated); `table` gives the default name. Printed by `jazmin schema --as cs`.
+ */
+export function toCSharp(columns: JazminColumn[], options?: { name?: string; namespace?: string; table?: string }): string;
+
+/**
+ * TypeScript interfaces describing what find() returns for a table's columns (reader.columns) (J-8, section 3.2).
+ * Returns the source text: an interface per nested object, the top one first. `name` is the top interface (default the
+ * PascalCase table name, or Row); `table` gives the default name. Printed by `jazmin schema --as ts`.
+ */
+export function toTypeScript(columns: JazminColumn[], options?: { name?: string; table?: string }): string;
 /** What can be read without a key: the file id (send it with a key id to your key service) and its features. */
 export function inspect(path: string): {
   fileId: string; version: string; encrypted: boolean; passwordProtected: boolean; accessControlled: boolean; appended: boolean;

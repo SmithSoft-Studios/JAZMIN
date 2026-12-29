@@ -180,4 +180,28 @@ const grownFile = path.join(dir, 'js-nested-grown.jzm');
 write(grownFile, nestedRows.slice(0, NESTED_GROWN_SPLIT).map((row) => nestedRowBefore(row, false)), { columns: nestedColumnsBefore(NESTED_COLUMNS), chunkRows: 64 });
 append(grownFile, { insert: nestedRows.slice(NESTED_GROWN_SPLIT), columns: NESTED_COLUMNS.filter((c) => c.name === 'staff' || c.name === 'head'), chunkRows: 64 });
 
+// Code generation (J-8 Part 2, docs/design/schema-and-codegen.md section 3): a file whose columns exercise the type
+// mapping and the naming rules of `jazmin schema --as cs|ts` - every scalar type, a nested object and a list, and
+// names that are not plain identifiers (an underscore, a space, a hyphen), which need a [JazminProperty] attribute in
+// C# and a quoted key in TypeScript. Read by the codegen goldens (spec/conformance/codegen) in both libraries.
+const CODEGEN_COLUMNS = [
+  { name: 'id', type: 'int', nullable: false },
+  { name: 'first_name', type: 'string' },
+  { name: 'full name', type: 'string' },
+  { name: 'user-id', type: 'int' },
+  { name: 'score', type: 'float' },
+  { name: 'balance', type: 'decimal' },
+  { name: 'joined', type: 'datetime' },
+  { name: 'active', type: 'bool' },
+  { name: 'photo', type: 'binary' },
+  { name: 'extra', type: 'json' },
+  { name: 'home_address', type: 'object', fields: [{ name: 'line_1', type: 'string' }, { name: 'post code', type: 'string' }, { name: 'zip', type: 'int' }] },
+  { name: 'order_ids', type: 'list', item: { name: 'item', type: 'int' } },
+];
+const CODEGEN_ROWS = [
+  { id: 1, first_name: 'Ann', 'full name': 'Ann Lee', 'user-id': 7, score: 1.5, balance: '12.50', joined: new Date('2024-01-02T00:00:00.000Z'), active: true, photo: Buffer.from('x'), extra: { k: 1 }, home_address: { line_1: '1 Road', 'post code': 'AB1', zip: 100 }, order_ids: [1, 2, null] },
+  { id: 2, first_name: null, 'full name': null, 'user-id': null, score: null, balance: null, joined: null, active: null, photo: null, extra: null, home_address: null, order_ids: null },
+];
+write(path.join(dir, 'js-codegen-nested.jzm'), CODEGEN_ROWS, { columns: CODEGEN_COLUMNS, chunkRows: 64 });
+
 console.log(`Fixtures written to ${dir}`);

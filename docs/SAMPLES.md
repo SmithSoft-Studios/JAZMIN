@@ -36,6 +36,7 @@ viewer.
 | Readers kept open: `changed()`, `refresh()`, a reader cache (20.10) | 48 | 48 | |
 | Text orders: ignoring case, numbers by value (16.1) | 31 | 32 | `sort-order.html` |
 | A row's JSON Schema in one call: `jsonSchema()` / `JsonSchema()`, `jazmin schema` (4.3) | 49 | 52 | |
+| C# classes / TypeScript interfaces from a file: `jazmin schema --as cs\|ts` (4.3) | 50 | | |
 | Which versions read a file (3.2) | 26 | 27 | |
 
 ## Changing files

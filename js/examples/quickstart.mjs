@@ -6,7 +6,7 @@ import path from 'node:path';
 import {
   JAZMIN, JazminKey, JazminReaderCache, JazminUnlockRequiredError, JazminWriter, append, beginAppend, compact, createFileHandler, exportFile, exportString, fromCSV, grantAccess, issueFileUnlockToken, issueUnlockToken,
   listFileUnlockTokens, open, openAsync, openWriter,
-  applyChanges, fileSubmission, from, portableHtml, portableScript, rotateKey, toJSON, toXML, update, verifyPublisher, write, writeAsync,
+  applyChanges, fileSubmission, from, portableHtml, portableScript, rotateKey, toCSharp, toJSON, toTypeScript, toXML, update, verifyPublisher, write, writeAsync,
   writeChanges,
 } from '../src/index.js';
 
@@ -792,5 +792,18 @@ const schema49 = reader49.jsonSchema();
 console.log('49.', schema49.$schema, '| required', schema49.required, '| members', JSON.stringify(schema49.properties.members));
 reader49.close();
 // 49. https://json-schema.org/draft/2020-12/schema | required [ 'id' ] | members {"type":["array","null"],"items":{"type":["object","null"],"properties":{"name":{"type":["string","null"]},"lead":{"type":["boolean","null"]}},"required":["name","lead"],"additionalProperties":false}}
+
+// 50. Code from a file's columns (USER-GUIDE 4.3): C# classes for the .NET library's Query<T>, or TypeScript
+// interfaces for what find() returns. The command line prints the same text: `jazmin schema file.jzm --as cs|ts`.
+const file50 = path.join(dir, 'people50.jzm');
+write(file50, [{ id: 1, first_name: 'Ann', joined: new Date('2024-01-02') }], {
+  columns: [{ name: 'id', type: 'int', nullable: false }, { name: 'first_name', type: 'string' }, { name: 'joined', type: 'datetime' }],
+});
+const reader50 = open(file50);
+const cs50 = toCSharp(reader50.columns, { name: 'Person' }); // a [JazminProperty] only where the name would not bind
+const ts50 = toTypeScript(reader50.columns, { name: 'Person' });
+console.log('50.', cs50.includes('[JazminProperty("first_name")]'), '| C#', /public string\? FirstName/.test(cs50), '| TS', /first_name: string \| null/.test(ts50));
+reader50.close();
+// 50. true | C# true | TS true
 
 fs.rmSync(dir, { recursive: true, force: true });
