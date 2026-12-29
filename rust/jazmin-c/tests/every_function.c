@@ -797,6 +797,109 @@ static void enriched_files(void) {
     remove(out);
 }
 
+/* Transactions (docs/design/transactions.md): several calls collected in memory and written by commit as one append.
+ * Every new function is used: begin_append, the four row inputs (Arrow, JSON, CSV, XML), delete, commit, rollback and
+ * free. The batch inserts through each input and deletes a pre-existing row; then a clash, a rollback, and spent
+ * handles. The rows for the Arrow call are captured from a query of the base, as the append section captures them. */
+static void transactions(void) {
+    const char *out = "tx-by-every-function.jzm", *out2 = "tx2-by-every-function.jzm";
+    const char *columns =
+        "{\"columns\": [{\"name\": \"id\", \"type\": \"int\", \"nullable\": false},"
+        " {\"name\": \"name\", \"type\": \"string\"}, {\"name\": \"country\", \"type\": \"string\"}]}";
+    const char *base = "[{\"id\":1,\"name\":\"a\",\"country\":\"ZA\"},{\"id\":2,\"name\":\"b\",\"country\":\"ZA\"},"
+                       "{\"id\":3,\"name\":\"c\",\"country\":\"NA\"},{\"id\":4,\"name\":\"d\",\"country\":\"ZA\"},"
+                       "{\"id\":5,\"name\":\"e\",\"country\":\"ZA\"}]";
+    const char *options = "{\"keyColumns\": [\"id\"], \"now\": 1766232000000}";
+    const char *two = "[{\"id\":10,\"name\":\"j\",\"country\":\"ZA\"},{\"id\":11,\"name\":\"k\",\"country\":\"ZA\"}]";
+    const char *one = "id,name,country\n12,l,ZA\n";
+    const char *xml = "<jazmin><row><id>13</id><name>m</name><country>ZA</country></row></jazmin>";
+    const char *up = "[{\"id\":99,\"name\":\"n\",\"country\":\"ZA\"}]"; /* a new key: an insert through upsert */
+    const char *clash = "[{\"id\":200,\"name\":\"x\",\"country\":\"ZA\"}]";
+    jazmin_reader *reader = NULL;
+    jazmin_writer *writer = NULL;
+    jazmin_transaction *txn = NULL;
+    jazmin_stream *stream = NULL;
+    jazmin_buffer buffer = {NULL, 0, NULL};
+    jazmin_error *error = NULL;
+    static uint8_t held[65536];
+    size_t held_len = 0;
+    uint64_t count = 0;
+
+    /* A base file of five rows (id 3 in country NA). */
+    CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, columns, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", NULL, (const uint8_t *)base, strlen(base), &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)) && holds(&buffer, "\"rowCount\":5"));
+    jazmin_writer_free(writer);
+
+    /* Two rows of the base captured as a whole Arrow stream, for the Arrow call. */
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_query(reader, NULL, "{\"limit\": 2}", &stream, &error)));
+    while (GOOD(jazmin_stream_next(stream, &buffer, &error)) && buffer.len > 0) {
+        if (held_len + buffer.len <= sizeof held) {
+            memcpy(held + held_len, buffer.data, buffer.len);
+            held_len += buffer.len;
+        }
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_stream_free(stream);
+    jazmin_reader_free(reader);
+
+    /* A transaction of six calls through every row input, and a delete of the pre-existing NA row. No lock is held
+     * until commit. */
+    CHECK(GOOD(jazmin_begin_append(out, NULL, NULL, NULL, options, &txn, &error)));
+    CHECK(GOOD(jazmin_transaction_rows(txn, NULL, "insert", held, held_len, &error)));            /* ids 1, 2 again */
+    CHECK(GOOD(jazmin_transaction_json(txn, NULL, "insert", NULL, (const uint8_t *)two, strlen(two), &error)));
+    CHECK(GOOD(jazmin_transaction_csv(txn, NULL, "insert", (const uint8_t *)one, strlen(one), NULL, &error)));
+    CHECK(GOOD(jazmin_transaction_xml(txn, NULL, "insert", NULL, (const uint8_t *)xml, strlen(xml), &error)));
+    CHECK(GOOD(jazmin_transaction_json(txn, NULL, "upsert", NULL, (const uint8_t *)up, strlen(up), &error)));
+    CHECK(GOOD(jazmin_transaction_delete(txn, NULL, "{\"country\": \"NA\"}", &error)));
+    CHECK(GOOD(jazmin_transaction_commit(txn, &buffer, &error)) &&
+          holds(&buffer, "\"rowCount\":11,\"inserted\":7,\"updated\":0,\"deleted\":1,\"appendCount\":1"));
+    /* A call after a committed transaction is refused; the handle is still freed. */
+    CHECK(jazmin_transaction_json(txn, NULL, "insert", NULL, (const uint8_t *)two, strlen(two), NULL) == JAZMIN_VALIDATION);
+    jazmin_transaction_free(txn);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 11);
+    jazmin_reader_free(reader);
+    remove(out);
+
+    /* A clash: a delete that matches a row an earlier call adds is refused, and the file is left as it was. */
+    CHECK(GOOD(jazmin_create(out2, NULL, NULL, NULL, columns, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", NULL, (const uint8_t *)base, strlen(base), &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    jazmin_writer_free(writer);
+    txn = NULL;
+    CHECK(GOOD(jazmin_begin_append(out2, NULL, NULL, NULL, options, &txn, &error)));
+    CHECK(GOOD(jazmin_transaction_json(txn, NULL, "insert", NULL, (const uint8_t *)clash, strlen(clash), &error)));
+    CHECK(GOOD(jazmin_transaction_delete(txn, NULL, "{\"id\": 200}", &error)));
+    CHECK(jazmin_transaction_commit(txn, &buffer, NULL) == JAZMIN_VALIDATION && buffer.data == NULL);
+    CHECK(jazmin_transaction_json(txn, NULL, "insert", NULL, (const uint8_t *)clash, strlen(clash), NULL) == JAZMIN_VALIDATION);
+    jazmin_transaction_free(txn);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out2, NULL, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 5); /* unchanged */
+    jazmin_reader_free(reader);
+
+    /* Rollback discards the calls and writes nothing; a second rollback is refused. */
+    txn = NULL;
+    CHECK(GOOD(jazmin_begin_append(out2, NULL, NULL, NULL, options, &txn, &error)));
+    CHECK(GOOD(jazmin_transaction_json(txn, NULL, "insert", NULL, (const uint8_t *)clash, strlen(clash), &error)));
+    CHECK(GOOD(jazmin_transaction_rollback(txn, &error)));
+    CHECK(jazmin_transaction_rollback(txn, NULL) == JAZMIN_VALIDATION);
+    jazmin_transaction_free(txn);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out2, NULL, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 5); /* still unchanged */
+    jazmin_reader_free(reader);
+    remove(out2);
+
+    /* Nothing to free is freed without harm. */
+    jazmin_transaction_free(NULL);
+}
+
 static void errors(void) {
     jazmin_reader *reader = NULL;
     jazmin_buffer buffer = {NULL, 0, NULL};
@@ -829,6 +932,7 @@ int main(int count, char **arguments) {
     csv();
     new_keys();
     enriched_files();
+    transactions();
     errors();
     printf(failures == 0 ? "every function works, version %s\n" : "there are failures, version %s\n", jazmin_version());
     return failures == 0 ? 0 : 1;

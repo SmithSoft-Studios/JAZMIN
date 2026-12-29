@@ -109,6 +109,14 @@ for name, arguments in {
     "jazmin_rotate_key": [TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, OUT],
     "jazmin_rotate_owner_key": [TEXT, TEXT, TEXT, POINTER, OUT],
     "jazmin_generate": [TEXT, TEXT, OUT],
+    "jazmin_begin_append": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
+    "jazmin_transaction_rows": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_transaction_csv": [POINTER, TEXT, TEXT, TEXT, ctypes.c_size_t, TEXT],
+    "jazmin_transaction_json": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_transaction_xml": [POINTER, TEXT, TEXT, TEXT, TEXT, ctypes.c_size_t],
+    "jazmin_transaction_delete": [POINTER, TEXT, TEXT],
+    "jazmin_transaction_commit": [POINTER, OUT],
+    "jazmin_transaction_rollback": [POINTER],
 }.items():
     function = getattr(lib, name)
     function.argtypes, function.restype = [*arguments, ERROR], ctypes.c_int32
@@ -117,6 +125,7 @@ lib.jazmin_reader_cache_lease_reader.argtypes, lib.jazmin_reader_cache_lease_rea
 for name in [
     "jazmin_error_free", "jazmin_reader_free", "jazmin_stream_free", "jazmin_file_free", "jazmin_writer_free",
     "jazmin_secrets_free", "jazmin_reader_cache_lease_free", "jazmin_reader_cache_clear", "jazmin_reader_cache_free",
+    "jazmin_transaction_free",
 ]:
     getattr(lib, name).argtypes, getattr(lib, name).restype = [POINTER], None
 lib.jazmin_buffer_free.argtypes, lib.jazmin_buffer_free.restype = [OUT], None
@@ -1754,6 +1763,164 @@ def enriched_files():
     return wrong
 
 
+TX_COLUMNS = [
+    {"name": "id", "type": "int", "nullable": False},
+    {"name": "name", "type": "string", "nullable": True},
+    {"name": "country", "type": "string", "nullable": True},
+]
+NOW = 1766232000000  # a fixed time, so two writes of the same rows give the same bytes
+
+
+def tx_base(path):
+    """A plain, unsorted file with ids 1..6 (id 3 in country NA), written through the library."""
+    rows = [{"id": n, "name": f"p{n}", "country": "NA" if n == 3 else "ZA"} for n in range(1, 7)]
+    writer = ctypes.c_void_p()
+    call(lib.jazmin_create, text(str(path)), None, None, None, as_json({"columns": TX_COLUMNS}), ctypes.byref(writer))
+    try:
+        stream = arrow_stream(TX_COLUMNS, rows)
+        call(lib.jazmin_writer_rows, writer, None, b"insert", stream, len(stream))
+        json.loads(given(lib.jazmin_writer_finish, writer))
+    finally:
+        lib.jazmin_writer_free(writer)
+
+
+def tx_rows(columns, rows):
+    return arrow_stream(columns, rows)
+
+
+def transactions():
+    """Transactions through the C interface (docs/design/transactions.md): a committed batch is byte-for-byte a single
+    append of the merged rows; a clash leaves the file untouched; rollback, a spent handle, and no lock until commit."""
+    wrong = []
+    inserts = [{"id": n, "name": "ins", "country": "ZA"} for n in (100, 101, 102)]
+    upserts = [{"id": 2, "name": "upd", "country": "ZA"}]  # id 2 exists: an update, not a new row
+    options = {"keyColumns": ["id"], "now": NOW}
+    with tempfile.TemporaryDirectory(prefix="jazmin-c-tx-") as folder:
+        folder = Path(folder)
+
+        # 1) Byte-equality: a transaction of three calls (insert, upsert, delete) equals one append of the merged rows.
+        by_tx, by_append = folder / "tx.jzm", folder / "append.jzm"
+        tx_base(by_tx)
+        shutil.copyfile(by_tx, by_append)
+        txn = ctypes.c_void_p()
+        call(lib.jazmin_begin_append, text(str(by_tx)), None, None, None, as_json(options), ctypes.byref(txn))
+        try:
+            ins = tx_rows(TX_COLUMNS, inserts)
+            ups = tx_rows(TX_COLUMNS, upserts)
+            call(lib.jazmin_transaction_rows, txn, None, b"insert", ins, len(ins))
+            call(lib.jazmin_transaction_rows, txn, None, b"upsert", ups, len(ups))
+            call(lib.jazmin_transaction_delete, txn, None, as_json({"country": "NA"}))
+            tx_done = json.loads(given(lib.jazmin_transaction_commit, txn))
+        finally:
+            lib.jazmin_transaction_free(txn)
+        # The same change as one append: insert and upsert as its two streams, delete and now as its options.
+        writer = ctypes.c_void_p()
+        call(lib.jazmin_append, text(str(by_append)), None, None, None, as_json({**options, "delete": {"country": "NA"}}), ctypes.byref(writer))
+        try:
+            call(lib.jazmin_writer_rows, writer, None, b"insert", ins, len(ins))
+            call(lib.jazmin_writer_rows, writer, None, b"upsert", ups, len(ups))
+            ap_done = json.loads(given(lib.jazmin_writer_finish, writer))
+        finally:
+            lib.jazmin_writer_free(writer)
+        if by_tx.read_bytes() != by_append.read_bytes():
+            wrong.append("a committed transaction is not byte-for-byte a single append of the merged rows")
+        if tx_done != ap_done:
+            wrong.append(f"the commit result {tx_done} is not the append result {ap_done}")
+        if not (tx_done[0]["inserted"] == 3 and tx_done[0]["updated"] == 1 and tx_done[0]["deleted"] == 1 and tx_done[0]["rowCount"] == 8):
+            wrong.append(f"the commit counts are wrong: {tx_done}")
+        if Path(str(by_tx) + ".lock").exists():
+            wrong.append("the lock was not given back after commit")
+
+        # 2) Clash: a delete that matches a row an earlier call adds is refused, and the file is left as it was.
+        clash = folder / "clash.jzm"
+        tx_base(clash)
+        before = clash.read_bytes()
+        txn = ctypes.c_void_p()
+        call(lib.jazmin_begin_append, text(str(clash)), None, None, None, as_json(options), ctypes.byref(txn))
+        try:
+            one = tx_rows(TX_COLUMNS, [{"id": 200, "name": "x", "country": "ZA"}])
+            call(lib.jazmin_transaction_rows, txn, None, b"insert", one, len(one))
+            call(lib.jazmin_transaction_delete, txn, None, as_json({"id": 200}))
+            try:
+                given(lib.jazmin_transaction_commit, txn)
+                wrong.append("a clashing commit was not refused")
+            except Failed as error:
+                if error.kind != "validation":
+                    wrong.append(f"a clashing commit gave a {error.kind} error, not validation")
+            if clash.read_bytes() != before:
+                wrong.append("a clashing commit changed the file")
+            # The handle is spent after a failed commit: a further call is refused.
+            try:
+                call(lib.jazmin_transaction_rows, txn, None, b"insert", one, len(one))
+                wrong.append("a call after a failed commit was not refused")
+            except Failed as error:
+                if error.kind != "validation":
+                    wrong.append(f"a call after a failed commit gave a {error.kind} error, not validation")
+        finally:
+            lib.jazmin_transaction_free(txn)
+
+        # 3) Rollback discards the calls and writes nothing; a spent handle refuses further calls.
+        back = folder / "rollback.jzm"
+        tx_base(back)
+        before = back.read_bytes()
+        txn = ctypes.c_void_p()
+        call(lib.jazmin_begin_append, text(str(back)), None, None, None, as_json(options), ctypes.byref(txn))
+        try:
+            one = tx_rows(TX_COLUMNS, [{"id": 300, "name": "y", "country": "ZA"}])
+            call(lib.jazmin_transaction_rows, txn, None, b"insert", one, len(one))
+            call(lib.jazmin_transaction_rollback, txn)
+            if back.read_bytes() != before:
+                wrong.append("a rolled-back transaction changed the file")
+            try:
+                call(lib.jazmin_transaction_rollback, txn)
+                wrong.append("a second rollback was not refused")
+            except Failed:
+                pass
+        finally:
+            lib.jazmin_transaction_free(txn)
+
+        # 4) No lock until commit: another append can run while a transaction is still collecting its calls.
+        live = folder / "live.jzm"
+        tx_base(live)
+        txn = ctypes.c_void_p()
+        call(lib.jazmin_begin_append, text(str(live)), None, None, None, as_json(options), ctypes.byref(txn))
+        try:
+            one = tx_rows(TX_COLUMNS, [{"id": 400, "name": "z", "country": "ZA"}])
+            call(lib.jazmin_transaction_rows, txn, None, b"insert", one, len(one))
+            # The transaction holds no lock: a plain append of the same file succeeds here.
+            writer = ctypes.c_void_p()
+            call(lib.jazmin_append, text(str(live)), None, None, None, as_json({"now": NOW}), ctypes.byref(writer))
+            other = tx_rows(TX_COLUMNS, [{"id": 500, "name": "w", "country": "ZA"}])
+            call(lib.jazmin_writer_rows, writer, None, b"insert", other, len(other))
+            json.loads(given(lib.jazmin_writer_finish, writer))
+            lib.jazmin_writer_free(writer)
+            # And the transaction still commits afterwards, on top of that append.
+            json.loads(given(lib.jazmin_transaction_commit, txn))
+            with Reader(live, {}, from_memory=False) as reader:
+                if reader.table(None)["rowCount"] != 8:  # 6 + id 500 + id 400
+                    wrong.append("the file after an interleaved append and commit has the wrong row count")
+        finally:
+            lib.jazmin_transaction_free(txn)
+
+        # 5) A spent handle after a successful commit refuses further calls.
+        done_path = folder / "spent.jzm"
+        tx_base(done_path)
+        txn = ctypes.c_void_p()
+        call(lib.jazmin_begin_append, text(str(done_path)), None, None, None, as_json(options), ctypes.byref(txn))
+        try:
+            one = tx_rows(TX_COLUMNS, [{"id": 600, "name": "s", "country": "ZA"}])
+            call(lib.jazmin_transaction_rows, txn, None, b"insert", one, len(one))
+            json.loads(given(lib.jazmin_transaction_commit, txn))
+            try:
+                call(lib.jazmin_transaction_rows, txn, None, b"insert", one, len(one))
+                wrong.append("a call after a committed transaction was not refused")
+            except Failed:
+                pass
+        finally:
+            lib.jazmin_transaction_free(txn)
+    return wrong
+
+
 def main():
     known = sorted(path.name for path in (SPEC / "conformance" / "cases").iterdir())
     assert known == sorted([*LEVELS, "write", "sequences"]), f"a level this does not know: {known}"
@@ -1846,6 +2013,11 @@ def main():
 
     wrong = enriched_files()
     print(f"enriched files: per-group actions and a page authored and read back, and the fixtures read, {len(wrong)} wrong")
+    print("\n".join(wrong), end="\n" if wrong else "")
+    failures += len(wrong)
+
+    wrong = transactions()
+    print(f"transactions: a committed batch equals one append, a clash leaves the file, lifecycle holds, {len(wrong)} wrong")
     print("\n".join(wrong), end="\n" if wrong else "")
     failures += len(wrong)
     sys.exit(1 if failures else 0)
