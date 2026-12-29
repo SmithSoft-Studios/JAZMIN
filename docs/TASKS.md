@@ -50,7 +50,13 @@ handle) / Java `openFile` (a `java.io.InputStream`), mirroring JS `openFile` / .
 block), a quick-verify mode **(done on every surface**: `Reader::verify_quick` /
 `verify(quick=True)` / `jazmin_verify_quick` / Java `verify(boolean quick)`), Java ergonomics
 (`open(InputStream)` and wipeable `char[]` secrets **done**; the random-access Arrow cursor **deferred**, see J-12
-below); and **#569** page/report/PDF helpers for Python/.NET.
+below); and **#569** page/report/PDF helpers for Python/.NET. **.NET Arrow interop done** (was 🔶): the main `Jazmin`
+package now reads and writes Apache Arrow IPC itself (`ToArrowIpc`, `GetRow`, `GetRows`, `ArrowColumns`, `ReadRows`,
+`WriteArrow`), hand-rolling the format to stay dependency-free, with an optional `Jazmin.Arrow` package for
+Apache.Arrow object conversions (mirrors Python's `pyarrow` extra). This introduces the **`GetRows(start, count)`**
+seekable/windowed cursor as a fixed cross-surface contract (`GetRows(n, 1)` byte-identical to `GetRow(n)`, `start`
+past the end an empty stream, `count` clamped); a sibling core/C PR adds the same, and Java's J-12 cursor then matches
+it.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
 

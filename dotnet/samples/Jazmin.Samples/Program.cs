@@ -1112,6 +1112,30 @@ board48.Dispose();
 cache48.Dispose();
 // 48. True 2 rows | 4, 4 | 4, 4 | 2 readers cached
 
+// --- 49. Arrow interop (USER-GUIDE 27): a query's rows as an Apache Arrow IPC stream, straight from the main package
+// (no dependency); a windowed, seekable cursor with GetRows; and an Arrow stream's rows written into a JAZMIN file. The
+// optional Jazmin.Arrow package adds Apache.Arrow Table/RecordBatch conversions over this same byte surface.
+var arrowPath = Path.Combine(dir, "arrow.jzm");
+using (var writer = JazminWriter.Create(arrowPath, [new JazminColumn("id", JazminType.Int) { Nullable = false }, new JazminColumn("name", JazminType.String), new JazminColumn("price", JazminType.Decimal)]))
+{
+    writer.WriteRow(new Dictionary<string, object?> { ["id"] = 1L, ["name"] = "Ann", ["price"] = "10.50" });
+    writer.WriteRow(new Dictionary<string, object?> { ["id"] = 2L, ["name"] = "Ben", ["price"] = "7.25" });
+    writer.WriteRow(new Dictionary<string, object?> { ["id"] = 3L, ["name"] = "Cal", ["price"] = "0.99" });
+}
+var copyPath = Path.Combine(dir, "arrow-copy.jzm");
+using (var reader = JazminReader.Open(arrowPath))
+{
+    byte[] ipc = reader.ToArrowIpc(JazminFilter.Gte("id", 2L)); // the rows of a query, as Apache Arrow IPC bytes
+    var (arrowColumns, arrowRows) = JazminArrow.ReadRows(ipc);  // and read back, columns taken from the schema
+    byte[] one = reader.GetRow(1);                              // one row as a one-row stream
+    bool sameBytes = one.AsSpan().SequenceEqual(reader.GetRows(1, 1)); // GetRows(n, 1) is byte-identical to GetRow(n)
+    using (var writer = JazminWriter.Create(copyPath, JazminArrow.ArrowColumns(reader.ToArrowIpc())))
+        writer.WriteArrow(reader.ToArrowIpc());                // an Arrow stream's rows written into a new file
+    Console.WriteLine($"49. {ipc.Length} IPC bytes for {arrowRows.Count()} row(s) of [{string.Join(", ", arrowColumns.Select(c => c.Name))}]; GetRows(n,1)==GetRow(n): {sameBytes}");
+}
+using (var copy = JazminReader.Open(copyPath))
+    Console.WriteLine($"    round-tripped {copy.RowCount} rows; first: {copy.Get(0)["name"]} {copy.Get(0)["price"]}");
+
 Directory.Delete(dir, true);
 
 /// <summary>

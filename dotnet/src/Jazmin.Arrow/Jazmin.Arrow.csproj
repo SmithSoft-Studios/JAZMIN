@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <RootNamespace>Jazmin.Arrow</RootNamespace>
+    <PackageId>Jazmin.Arrow</PackageId>
+    <Version>1.8.12</Version>
+    <Description>Apache.Arrow object conversions for JAZMIN: a reader's rows as an Apache.Arrow Table or RecordBatch, and an Apache.Arrow table's rows for a JAZMIN writer, append or update. Layered over the raw Arrow IPC surface in the main Jazmin package (which needs no dependency); mirrors Python's optional pyarrow extra.</Description>
+    <Authors>SmithSoft Pty Ltd</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://jazmin.smithsoft.co.za/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/SmithSoft-Studios/JAZMIN</RepositoryUrl>
+    <PackageTags>jazmin;arrow;apache-arrow;ipc;columnar;file-format;interop</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Jazmin\Jazmin.csproj" />
+    <PackageReference Include="Apache.Arrow" Version="18.1.0" />
+    <InternalsVisibleTo Include="Jazmin.Arrow.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="icon.png" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

@@ -58,6 +58,9 @@ var page = reader.AsQueryable<Customer>().Where(c => c.Country == "ZA").Skip(20)
 - **Export shapes saved in the file:** `JazminWriteOptions.Shapes`, then `JazminShape.FromFile(reader, "Totals")`; in a
   shared file each key sees only the shapes it can use.
 - **Memory or speed first,** key and password changes without rewriting rows, and rows as a JSON stream.
+- **Apache Arrow:** `reader.ToArrowIpc(...)`, `GetRow`/`GetRows` and `JazminArrow.ReadRows`/`ArrowColumns`/`WriteArrow`
+  read and write Apache Arrow IPC streams with no extra dependency; the optional `Jazmin.Arrow` package adds
+  Apache.Arrow `Table`/`RecordBatch` conversions over them.
 - **ASP.NET Core:** the `Jazmin.AspNetCore` package serves a file's embedded files from an endpoint.
 
 Full documentation, the format specification, and the JavaScript, Python and Java libraries:

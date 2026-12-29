@@ -501,6 +501,23 @@ numbers: their releases are under "Python package" and "Java library" headings.
   so the peak does not grow with the file (like the JavaScript library's importer). Measured on 200,000 rows / 18.86 MB
   (release, median of 3), the import reader's peak heap falls from 51.2 MB to 0.19 MiB (2.72× → 0.011× the file), for
   about 8% more time (0.50 → 0.54 s); the 585 `xml.json` vectors and the fuzz target stay green.
+- **.NET: Arrow interop (IO only, no format change).** The main `Jazmin` package reads and writes Apache Arrow IPC
+  streams itself, hand-rolling the FlatBuffers schema and record batches in managed C# to match the byte format the
+  Rust core produces — so the package stays **dependency-free** (`Jazmin.csproj` keeps zero `PackageReference`s). New
+  on `JazminReader`: `ToArrowIpc(filter, options, masked, revealMasked, revealOnly)` (a query's rows as an Arrow IPC
+  stream, with the same filter/`Select`/`Offset`/`Limit`/`Reverse` and masked-view controls as `Find`/`ExportView`;
+  equivalent to Python's `to_arrow_ipc`), `GetRow(row)` (one row as a one-row stream) and `GetRows(start, count)` (a
+  seekable, windowed cursor — up to `count` rows from a stored index, `start` past the end giving a valid empty stream,
+  `count` clamped; `GetRows(n, 1)` is byte-identical to `GetRow(n)`, a fixed cross-surface contract a sibling core/C
+  PR adds too). On `JazminArrow` (static): `ArrowColumns(ipc)` (column discovery from a schema, like C's
+  `jazmin_arrow_columns`) and `ReadRows(ipc, columns?)` (an Arrow stream's rows as a table's rows, for a writer or an
+  append/update's `Insert`); on `JazminWriter`: `WriteArrow(ipc)`. The Arrow bytes are the Apache Arrow columnar
+  format (version 1, metadata version 5), the same the core, Python and C libraries read and write, with
+  `jazmin:type=decimal` field metadata and the `arrow.json` extension type; validated by cross-parsing with
+  Apache.Arrow and by round-trip of every column type. A new optional **`Jazmin.Arrow`** package (modelled on
+  `Jazmin.Playwright`) references the `Apache.Arrow` NuGet and adds object conversions over this raw surface —
+  `ToArrow`/`ToArrowBatches` → `Apache.Arrow.Table`/`RecordBatch`, `FromArrow(table/batch)` → rows, and
+  `WriteArrow(table/batch)` — mirroring Python's optional `pyarrow` extra; the main package works fully without it.
 
 ### Changed
 - **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before

@@ -12,10 +12,12 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Jazmin/Jazmin.csproj" />
+    <Project Path="src/Jazmin.Arrow/Jazmin.Arrow.csproj" />
     <Project Path="src/Jazmin.AspNetCore/Jazmin.AspNetCore.csproj" />
     <Project Path="src/Jazmin.Playwright/Jazmin.Playwright.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Jazmin.Arrow.Tests/Jazmin.Arrow.Tests.csproj" />
     <Project Path="tests/Jazmin.KeyService.Tests/Jazmin.KeyService.Tests.csproj" />
     <Project Path="tests/Jazmin.Playwright.Tests/Jazmin.Playwright.Tests.csproj" />
     <Project Path="tests/Jazmin.Tests/Jazmin.Tests.csproj" />
