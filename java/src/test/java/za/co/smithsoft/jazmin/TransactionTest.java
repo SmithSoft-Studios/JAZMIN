@@ -33,9 +33,8 @@ class TransactionTest {
         return WriterTest.row("id", String.valueOf(id), "v", v);
     }
 
-    @SafeVarargs
-    static byte[] arrow(Map<String, Object>... rows) throws IOException {
-        return ArrowData.stream(COLUMNS, List.of((Object[]) rows));
+    static byte[] arrow(Object... rows) throws IOException {
+        return ArrowData.stream(COLUMNS, List.of(rows));
     }
 
     /** A plain file with three rows (id 1, 2, 3), the start every test appends to. */
