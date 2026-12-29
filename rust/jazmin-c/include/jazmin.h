@@ -1099,6 +1099,21 @@ jazmin_status jazmin_transaction_commit(struct jazmin_transaction *txn,
                                         struct jazmin_error **error);
 
 /*
+ As jazmin_transaction_commit, but on a clash (a call that would see a row an earlier call adds) it writes the calls
+ before the first clashing call as one append instead of refusing the whole batch, and reports through *taken_out how
+ many of the collected calls were written — the "taken" prefix, always 1 or more (the first call cannot clash). The
+ rest are not written: begin a new transaction with them. This is the split-mode primitive the Java group writer
+ (Jazmin.openWriter) builds on; C itself exposes no group writer. It is otherwise jazmin_transaction_commit — the
+ file's lock is taken and given back here, result_out is the same JSON shape, a bad value or filter or the file
+ locked by another writer leaves the file unchanged, and either way the transaction ends and refuses further calls.
+ taken_out may be NULL; on failure it is left 0 and result_out holds nothing.
+ */
+jazmin_status jazmin_transaction_commit_splitting(struct jazmin_transaction *txn,
+                                                  size_t *taken_out,
+                                                  struct jazmin_buffer *result_out,
+                                                  struct jazmin_error **error);
+
+/*
  Discards the transaction's calls: nothing is written. The transaction ends and refuses further calls. The handle is
  still to be freed with jazmin_transaction_free. A transaction that has already ended (committed, rolled back, or
  failed to commit) is JAZMIN_VALIDATION.

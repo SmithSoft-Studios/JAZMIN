@@ -7994,8 +7994,32 @@ try (JazminTransaction tx = Jazmin.beginAppend(path, new AppendOptions().key(own
   file is left byte-for-byte as it was. Either way the transaction ends and refuses further calls; begin a new one.
 - `new AppendOptions().now(Instant)` fixes the append's time (the version's modified time, and the moment a key's
   expiry is measured), so two appends of the same rows at the same `now` write the same bytes, as the JavaScript and
-  .NET `now` option does. It applies to `Jazmin.append` too. The concurrent group writer (`openWriter` in JavaScript
-  and .NET) is still to come for Java.
+  .NET `now` option does. It applies to `Jazmin.append` too.
+
+**The group writer** (group commit). `Jazmin.openWriter` merges many threads' calls into as few appends as it can, for
+a server where requests each change a few rows: each call returns a `CompletableFuture` of the result of the append
+that wrote it, so callers do not block one another and still learn what their change did.
+
+```java
+try (JazminAppendWriter writer = Jazmin.openWriter(path, new AppendOptions().key(ownerKey).keyColumns("id"))) {
+    CompletableFuture<Written> a = writer.insert(List.of(Map.of("id", 10L, "v", "x"))); // rows as column-to-value maps
+    CompletableFuture<Written> b = writer.delete(Filter.json("{\"id\": 2}"));
+    Written wroteA = a.get();                     // the append that wrote this call; a and b may share it
+} // close() writes what is still waiting, then refuses further calls
+```
+
+- `Jazmin.openWriter(path[, AppendOptions][, Duration maxDelay, int maxRows])`: a background thread drains a queue, a
+  batch starting as soon as the writer is idle (or `maxDelay` after its first call) and taking queued calls up to
+  `maxRows` rows (default 10,000). Rows are given as column-to-value maps (as the JavaScript and .NET writers take row
+  objects), not as the Arrow streams a transaction takes. `flush()` writes what is waiting now; `close()`
+  (try-with-resources) writes it and then refuses further calls.
+- The options apply to every batch (key, `keyColumns`, `table`, `now`, codec, …); those that would change the file as a
+  whole (`metadata`, `removeFiles`, grants, `columns`) and a `delete` given as an option are refused when the writer
+  opens — use `append` or `beginAppend` for those.
+- Calls are written in call order; a merged batch is **byte-for-byte** a single `Jazmin.append` of the same calls. A
+  call that would see a row an earlier call adds (a clash) starts a new append; a call with a bad value or filter fails
+  its own future alone (the batch is retried in halves), while any other error fails every call in that batch. The
+  writer is safe to use from many threads at once.
 
 **CSV** (since 0.2.0). Text out and in, by the rules of section 11, a piece at a
 time, so a file of any size is never held:

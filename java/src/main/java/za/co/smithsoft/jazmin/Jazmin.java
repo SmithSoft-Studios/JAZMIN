@@ -383,6 +383,15 @@ public final class Jazmin {
      * through the transaction's calls, so a {@code delete} given as an option is refused (it is a call of its own).
      */
     public static JazminTransaction beginAppend(Path path, AppendOptions given) throws IOException {
+        return beginAppend(path, given, true);
+    }
+
+    /**
+     * Starts a transaction, wiping the options' secrets afterwards when {@code wipeSecrets}. A group writer
+     * ({@link #openWriter}) passes false: it opens a transaction per batch from the one options object, and wipes the
+     * secrets itself when it is closed.
+     */
+    static JazminTransaction beginAppend(Path path, AppendOptions given, boolean wipeSecrets) throws IOException {
         java.util.Objects.requireNonNull(path, "path");
         AppendOptions options = given == null ? new AppendOptions() : given;
         SecretSet named = new SecretSet();
@@ -403,13 +412,49 @@ public final class Jazmin {
                 throw Native.unexpected(failed);
             } finally {
                 Native.wipe(key, password);
-                options.key.wipe();
-                options.password.wipe();
+                if (wipeSecrets) {
+                    options.key.wipe();
+                    options.password.wipe();
+                }
                 SecretSet.free(secrets);
             }
             Native.check(status, error);
             return new JazminTransaction(out.get(ValueLayout.ADDRESS, 0));
         }
+    }
+
+    /** Opens a group writer on the file at a path, with no options: see {@link #openWriter(Path, AppendOptions, java.time.Duration, int)}. */
+    public static JazminAppendWriter openWriter(Path path) {
+        return openWriter(path, null);
+    }
+
+    /** Opens a group writer with the given options, a batch written as soon as the writer drains and up to 10,000 rows. */
+    public static JazminAppendWriter openWriter(Path path, AppendOptions options) {
+        return openWriter(path, options, java.time.Duration.ZERO, 10_000);
+    }
+
+    /**
+     * Opens a group writer: many threads' {@link JazminAppendWriter#insert}, {@link JazminAppendWriter#upsert} and
+     * {@link JazminAppendWriter#delete} calls merged into few appends (group commit), each call returning a
+     * {@link java.util.concurrent.CompletableFuture} of the result of the append that wrote it. Fewer appends mean
+     * fewer pairs of flushes to disk (spec 11.2), so many callers get far more rows per second than one append a call.
+     * A merged batch is byte-for-byte a single {@link #append} of the same calls — parity, not a format change.
+     *
+     * <p>A background thread drains a queue: a batch starts as soon as the writer is idle (or {@code maxDelay} after
+     * its first call) and takes queued calls up to {@code maxRows} rows (at least one). {@code options} are
+     * {@link #append}'s that apply to every batch (key, password, keyColumns, table, codec, level, chunkRows,
+     * chunkBytes, now); those that change the file as a whole (metadata, removeFiles, grants, columns) and a
+     * {@code delete} given as an option are refused — use {@link #append} or {@link #beginAppend} for those.
+     *
+     * @param maxDelay how long to wait for more calls before writing a batch, or {@link java.time.Duration#ZERO} to
+     *        write as soon as the writer drains
+     * @param maxRows the most rows one batch (one append) writes, 1 or more (default 10,000)
+     * @throws JazminValidationException when maxRows is less than 1, maxDelay is negative, or an option every batch
+     *         would write again is set
+     */
+    public static JazminAppendWriter openWriter(Path path, AppendOptions options, java.time.Duration maxDelay, int maxRows) {
+        java.util.Objects.requireNonNull(path, "path");
+        return new JazminAppendWriter(path, options == null ? new AppendOptions() : options, maxDelay, maxRows);
     }
 
     /** Starts an update: the file at a path written again, with changes. Its lock is held as for an append. */

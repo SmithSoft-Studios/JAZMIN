@@ -162,9 +162,24 @@ impl Transacting {
     /// whole batch as one append. On a clash the whole batch is refused (JAZMIN_VALIDATION) and the file is unchanged;
     /// either way the transaction ends. Gives what was done, as [`crate::appending::Appender::finish`] does.
     pub fn commit(&mut self) -> Result<Json, Error> {
+        let (done, _) = self.write(ClashMode::Throw)?;
+        Ok(done)
+    }
+
+    /// As [`Transacting::commit`], but in [`ClashMode::Split`] for the group writer: on a clash the calls before the
+    /// first clashing call are written as one append and the returned count says how many were `taken` (always 1 or
+    /// more, since the first call cannot clash). The rest are not written — begin a new transaction with them. Either
+    /// way the transaction ends; a bad value or filter, or the file locked by another writer, leaves the file as it was.
+    pub fn commit_splitting(&mut self) -> Result<(Json, usize), Error> {
+        self.write(ClashMode::Split)
+    }
+
+    /// Writes the collected calls as one append, in `mode`: [`ClashMode::Throw`] refuses the whole batch on a clash and
+    /// writes nothing (for `commit`), [`ClashMode::Split`] writes the calls before the first clash and returns how many
+    /// were taken (for the group writer, `commit_splitting`). Either way the transaction ends: a commit that fails
+    /// leaves a transaction that refuses more, as the core and the reference libraries do.
+    fn write(&mut self, mode: ClashMode) -> Result<(Json, usize), Error> {
         self.still_open()?;
-        // Ended before the write: a commit that fails leaves a transaction that refuses more, as the core and the
-        // reference libraries do.
         self.state = State::Failed;
         let appending = Appending::open(&self.path, self.key.as_deref(), self.password.as_deref())?;
         let (table_name, columns) = {
@@ -193,9 +208,9 @@ impl Transacting {
                 }
             });
         }
-        let (done, _) = appending.apply_calls(&self.options, &calls, ClashMode::Throw)?;
+        let (done, taken) = appending.apply_calls(&self.options, &calls, mode)?;
         self.state = State::Committed;
-        Ok(result(&table_name, &done))
+        Ok((result(&table_name, &done), taken))
     }
 
     /// Discards the calls: nothing was written. The transaction ends.

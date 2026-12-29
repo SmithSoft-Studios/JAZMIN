@@ -2163,6 +2163,38 @@ pub unsafe extern "C" fn jazmin_transaction_commit(
     }
 }
 
+/// As jazmin_transaction_commit, but on a clash (a call that would see a row an earlier call adds) it writes the calls
+/// before the first clashing call as one append instead of refusing the whole batch, and reports through *taken_out how
+/// many of the collected calls were written — the "taken" prefix, always 1 or more (the first call cannot clash). The
+/// rest are not written: begin a new transaction with them. This is the split-mode primitive the Java group writer
+/// (Jazmin.openWriter) builds on; C itself exposes no group writer. It is otherwise jazmin_transaction_commit — the
+/// file's lock is taken and given back here, result_out is the same JSON shape, a bad value or filter or the file
+/// locked by another writer leaves the file unchanged, and either way the transaction ends and refuses further calls.
+/// taken_out may be NULL; on failure it is left 0 and result_out holds nothing.
+#[no_mangle]
+pub unsafe extern "C" fn jazmin_transaction_commit_splitting(
+    txn: *mut jazmin_transaction,
+    taken_out: *mut usize,
+    result_out: *mut jazmin_buffer,
+    error: *mut *mut jazmin_error,
+) -> jazmin_status {
+    unsafe {
+        call(error, || {
+            if !taken_out.is_null() {
+                taken_out.write(0);
+            }
+            let give = place(result_out, EMPTY)?;
+            let txn = txn.as_mut().ok_or_else(|| invalid("txn is NULL"))?;
+            let (done, taken) = txn.inner.commit_splitting()?;
+            if !taken_out.is_null() {
+                taken_out.write(taken);
+            }
+            give(buffer(done.to_string().into_bytes()));
+            Ok(())
+        })
+    }
+}
+
 /// Discards the transaction's calls: nothing is written. The transaction ends and refuses further calls. The handle is
 /// still to be freed with jazmin_transaction_free. A transaction that has already ended (committed, rolled back, or
 /// failed to commit) is JAZMIN_VALIDATION.

@@ -71,6 +71,34 @@ public final class AppendOptions extends WriteOptions<AppendOptions> {
         return this;
     }
 
+    /** Whether key columns were given (needed before an upsert): for the group writer, which checks at call time. */
+    boolean hasKeyColumns() {
+        return keyColumns != null && !keyColumns.isEmpty();
+    }
+
+    /**
+     * The name of a set option that a group writer refuses, because every batch would write it again (changing the
+     * file as a whole), or null when none is set. {@code delete} is a call of its own, not a whole-batch option.
+     */
+    String batchUnsafeOption() {
+        if (delete != null) {
+            return "delete";
+        }
+        if (metadataOrNull() != null) {
+            return "metadata";
+        }
+        if (removeFiles != null) {
+            return "removeFiles";
+        }
+        if (!grants.isEmpty()) {
+            return "grant";
+        }
+        if (columns != null) {
+            return "columns";
+        }
+        return null;
+    }
+
     @Override
     Map<String, Object> members(SecretSet secrets) {
         Map<String, Object> members = new LinkedHashMap<>();

@@ -823,6 +823,7 @@ static void transactions(void) {
     jazmin_error *error = NULL;
     static uint8_t held[65536];
     size_t held_len = 0;
+    size_t taken = 0;
     uint64_t count = 0;
 
     /* A base file of five rows (id 3 in country NA). */
@@ -893,6 +894,24 @@ static void transactions(void) {
     reader = NULL;
     CHECK(GOOD(jazmin_open_path(out2, NULL, NULL, NULL, NULL, &reader, &error)));
     CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 5); /* still unchanged */
+    jazmin_reader_free(reader);
+
+    /* Split commit (the primitive the Java group writer uses): the same clash, but the calls before it are written and
+     * taken says how many, instead of the whole batch being refused. The insert is taken (1) and the clashing delete
+     * is left for a new append. */
+    txn = NULL;
+    CHECK(GOOD(jazmin_begin_append(out2, NULL, NULL, NULL, options, &txn, &error)));
+    CHECK(GOOD(jazmin_transaction_json(txn, NULL, "insert", NULL, (const uint8_t *)clash, strlen(clash), &error)));
+    CHECK(GOOD(jazmin_transaction_delete(txn, NULL, "{\"id\": 200}", &error)));
+    CHECK(GOOD(jazmin_transaction_commit_splitting(txn, &taken, &buffer, &error)) && taken == 1 &&
+          holds(&buffer, "\"inserted\":1,\"updated\":0,\"deleted\":0,\"appendCount\":1"));
+    jazmin_buffer_free(&buffer);
+    /* A call after a split commit is refused, as after any commit; taken_out may be NULL. */
+    CHECK(jazmin_transaction_commit_splitting(txn, NULL, &buffer, NULL) == JAZMIN_VALIDATION && buffer.data == NULL);
+    jazmin_transaction_free(txn);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out2, NULL, NULL, NULL, NULL, &reader, &error)));
+    CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 6); /* the insert was taken, the delete was not */
     jazmin_reader_free(reader);
     remove(out2);
 

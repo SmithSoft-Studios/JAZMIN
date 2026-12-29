@@ -88,6 +88,11 @@ public abstract class WriteOptions<T extends WriteOptions<T>> {
         return self();
     }
 
+    /** The metadata given, or null. For the group writer, which refuses whole-file options. */
+    Map<String, Object> metadataOrNull() {
+        return metadata;
+    }
+
     /** The members that every way of writing has. */
     void shared(Map<String, Object> members) {
         if (metadata != null) {
