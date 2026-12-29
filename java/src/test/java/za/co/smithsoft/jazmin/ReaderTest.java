@@ -251,6 +251,87 @@ class ReaderTest {
         }
     }
 
+    /** The whole Arrow IPC stream a windowed query gives, drained at once: what getRows must match byte for byte. */
+    private static byte[] windowQuery(JazminReader reader, String table, long offset, long limit) throws IOException {
+        try (RowStream stream = reader.query(new Query().table(table).offset(offset).limit(limit))) {
+            return stream.readAllBytes();
+        }
+    }
+
+    @Test
+    void getRowsIsAWindowedQueryByItsLivePosition() throws IOException {
+        try (JazminReader reader = Jazmin.open(FIXTURES.resolve("js-plain.jzm"))) {
+            Table table = reader.describe().tables().get(0);
+            // Across several windows and edges, getRows(start, count) is byte-for-byte a query of offset/limit.
+            long[][] windows = {
+                {0, 10}, {7, 13}, {100, 50}, {250, 250}, {499, 1},
+                {495, 10},   // count overruns the 500 rows: clamped to the 5 that are left
+                {500, 10},   // start at the live-row count: a valid empty stream
+                {900, 5},    // start well past the end: still a valid empty stream
+                {0, 0},      // count 0: an empty stream
+                {123, 0},
+            };
+            for (long[] window : windows) {
+                long start = window[0];
+                long count = window[1];
+                byte[] got = reader.getRows(start, count);
+                assertArrayEquals(windowQuery(reader, null, start, count), got,
+                        "getRows(" + start + ", " + count + ") should match query offset/limit");
+                // The no-table overload reads the first table, the same bytes.
+                assertArrayEquals(got, reader.getRows(table.name(), start, count));
+            }
+            // A window really is those rows, in order.
+            List<Object> some = ConformanceTest.canonical(table, new ByteArrayInputStream(reader.getRows(100, 50)));
+            assertEquals(50, some.size());
+            assertEquals("100", Json.object(some.get(0)).get("id"));
+            assertEquals("149", Json.object(some.get(49)).get("id"));
+            // The overrun is clamped, not an error, and the past-the-end window is empty.
+            assertEquals(5, ConformanceTest.canonical(table, new ByteArrayInputStream(reader.getRows(495, 10))).size());
+            assertEquals(0, ConformanceTest.canonical(table, new ByteArrayInputStream(reader.getRows(500, 10))).size());
+            assertEquals(0, ConformanceTest.canonical(table, new ByteArrayInputStream(reader.getRows(0, 0))).size());
+            // Negative arguments are refused before the library is reached.
+            assertEquals("A start is 0 or more", assertThrows(JazminValidationException.class, () -> reader.getRows(-1, 5)).getMessage());
+            assertEquals("A count is 0 or more", assertThrows(JazminValidationException.class, () -> reader.getRows(0, -1)).getMessage());
+        }
+    }
+
+    @Test
+    void getRowsIsLogicalAndSkipsDeletedRows(@TempDir Path folder) throws IOException {
+        List<Object> columns = WriterTest.columnsJson(
+                "[{\"name\": \"id\", \"type\": \"int\", \"nullable\": false}, {\"name\": \"v\", \"type\": \"string\"}]");
+        Path path = folder.resolve("deletions.jzm");
+        try (JazminWriter writer = Jazmin.create(path, new CreateOptions().columns(WriterTest.specs(columns)))) {
+            List<Object> rows = new ArrayList<>();
+            for (int id = 1; id <= 6; id++) {
+                rows.add(WriterTest.row("id", String.valueOf(id), "v", "v" + id));
+            }
+            writer.rows(ArrowData.stream(columns, rows)).finish();
+        }
+        // Delete id 2 and 4: the stored rows stay, but the live rows are now id 1, 3, 5, 6.
+        try (JazminWriter writer = Jazmin.append(path, new AppendOptions().delete(Filter.json("{\"id\": {\"in\": [2, 4]}}")))) {
+            writer.finish();
+        }
+        try (JazminReader reader = Jazmin.open(path)) {
+            Table table = reader.describe().tables().get(0);
+            assertEquals(4, reader.count());
+            // getRows is LOGICAL: it windows the live rows and skips the deletions, matching the offset/limit query.
+            for (long start = 0; start <= 5; start++) {
+                for (long count = 0; count <= 5; count++) {
+                    assertArrayEquals(windowQuery(reader, null, start, count), reader.getRows(start, count),
+                            "getRows(" + start + ", " + count + ") should window the LIVE rows");
+                }
+            }
+            List<Object> live = ConformanceTest.canonical(table, new ByteArrayInputStream(reader.getRows(0, 10)));
+            assertEquals(List.of("1", "3", "5", "6"),
+                    live.stream().map(row -> Json.object(row).get("id")).toList());
+            // getRow stays the STORED-index primitive: it still reaches a physical row and is NOT the live window.
+            // Live row 1 is id 3 (getRows), but stored row 1 is the original id 2, now a deleted row getRow refuses.
+            assertEquals("3", Json.object(ConformanceTest.canonical(table,
+                    new ByteArrayInputStream(reader.getRows(1, 1))).get(0)).get("id"));
+            assertThrows(JazminException.class, () -> reader.getRow(1));
+        }
+    }
+
     @Test
     void aStreamOutlivesItsReaderAndBothCloseTwice() throws IOException {
         JazminReader reader = Jazmin.open(Files.readAllBytes(FIXTURES.resolve("js-plain.jzm")));

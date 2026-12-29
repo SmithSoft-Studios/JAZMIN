@@ -59,7 +59,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | &nbsp;&nbsp;↳ quick verify variant | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Publisher verify | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Saved shapes (write / list / use by name) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Arrow interop | — | ✅ | ✅ | ✅ | ✅ | 🔶 |
+| Arrow interop | — | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Reader refresh / changed / cache** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | — Host-specific — | | | | | | |
 | Page / server / PDF-render helpers (#569) | ✅ | 🔶 | — | ❌ | — | — |
@@ -118,9 +118,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
    windowed read by position is now built in the core and C — `Table::arrow_rows(start, count)` /
    `jazmin_get_rows(reader, table, start, count, …)`, a thin convenience over a query with an `offset` and a `limit`
    (live-row positions, the same bytes; **not** a generalization of the stored-index `arrow_row` / `jazmin_get_row`,
-   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. The Python, Java (J-12
-   `getRows`) and .NET bindings add `get_rows(table, start, count)` on it next (see docs/TASKS.md); the Arrow interop
-   row stays as it is until they do.
+   which fail on a deleted row — see docs/design/arrow-window.md); IO only, no format change. The .NET binding has
+   added `GetRows(start, count)` and Java now has `getRows(table, start, count)` (J-12) over the C ABI; the Python
+   binding adds `get_rows(table, start, count)` next (see docs/TASKS.md).
 
 ### Tier 3 — host-specific helpers (the Scout "reports" item)
 
