@@ -27,7 +27,7 @@ core, the same C interface, the same proof. Where a decision here matches Java's
 A sketch; the exact names are settled in the first pull request.
 
 ```go
-import "<module-path>/jazmin"        // the module path is decision 5
+import "go.smithsoft.co.za/jazmin"   // module path decided (decision 5)
 
 r, err := jazmin.Open("people.jzm", jazmin.WithKey(key))
 if err != nil {
@@ -200,6 +200,10 @@ Each is one pull request, as for C and Java.
 
    The package name is `jazmin` either way. Which path? (The vanity path is the owner's to set up, like the Maven
    group and the PyPI name.)
+
+   **Decided (owner, 2026-12-29): `go.smithsoft.co.za/jazmin`**, the vanity path. It needs a one-time `go-import`
+   meta tag served on `smithsoft.co.za` (the owner's, at release time, like the Maven group and the PyPI name); the
+   build and the suite in step 1 do not need it, since they refer to the module by its own path locally.
 
 6. **Not published until the owner says so.** Steps 1 and 2 build and test it in the repository. "Publishing" a Go
    module is pushing a version tag so the module proxy and `pkg.go.dev` pick it up — a release, and the owner's, as
