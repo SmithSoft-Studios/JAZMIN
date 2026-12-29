@@ -1,6 +1,8 @@
 # JAZMIN for Go
 
-Status: **design draft, 2026-12-29 — awaiting the owner's decisions at the end.** Phase 3 of
+Status: **approach decided by the owner, 2026-12-29: option A, `purego`** (decision 1), with the `purego`
+dependency exception accepted (decision 4). The other decisions are taken as recommended below, except the **module
+path (decision 5), which is still the owner's to set.** Phase 3 of
 [the roadmap](../ROADMAP.md) ("new languages, on a now-complete C interface: #570 Go → #572 C++ → #571 Swift"),
 and the Go part of step 3 of [c-header.md](c-header.md), whose interface was shaped for Go from the start (its errors
 are not kept per thread "because Go moves work between threads"). Issue #570. **No change to the file format, to the
@@ -164,7 +166,8 @@ Each is one pull request, as for C and Java.
 
 ## Decisions for the owner
 
-1. **How Go calls the C interface.** This is the one real choice; the rest follows from it.
+1. **How Go calls the C interface. Decided (owner, 2026-12-29): A, `purego`.** This is the one real choice; the rest
+   follows from it.
 
    | Option | For | Against |
    |---|---|---|
@@ -178,6 +181,8 @@ Each is one pull request, as for C and Java.
    API** (a build tag), as java.md said JNI could be added behind the Java classes — the two are not mutually
    exclusive at the API level.
 
+   **Decided (owner, 2026-12-29): A.** Option B stays on record as the later-if-needed alternative behind the same API.
+
 2. **In this repository, as `go/` with its own `go.mod`** (beside `python/`, `java/`, `rust/`), so one CI run proves
    it against the same commit as the core and the suite? Recommended, as for every other binding.
 
@@ -186,7 +191,7 @@ Each is one pull request, as for C and Java.
 
 4. **The dependency exception for option A** (`github.com/ebitengine/purego`, pinned, CI-audited for known
    vulnerabilities): agreed, as the core's crypto/compression crates were, and the module otherwise keeps "no runtime
-   dependencies"? Needed only if decision 1 is A.
+   dependencies"? Needed only if decision 1 is A. **Decided (owner, 2026-12-29): accepted** (decision 1 is A).
 
 5. **The module path.** Go modules are named by where they are fetched from. Two candidates:
    - a vanity path, `go.smithsoft.co.za/jazmin`, served by a `go-import` meta tag on the domain the owner already
