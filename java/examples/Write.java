@@ -81,8 +81,8 @@ public final class Write {
             }
             try (JazminTransaction transaction = Jazmin.beginAppend(tx);
                     RowStream na = from.query(new Query().filter("{\"country\": \"NA\"}"))) {
-                transaction.insert(na);                                        // rows added by one call
                 transaction.delete(Filter.json("{\"score\": {\"lt\": 0}}"));   // a delete is a call of its own
+                transaction.insert(na);                                        // then rows added by another call
                 Written.TableWritten done = transaction.commit().tables().get(0);
                 System.out.println("2b. Transaction committed as one append: " + done.inserted() + " inserted, " + done.deleted()
                         + " deleted, " + done.rowCount() + " rows");
