@@ -1663,6 +1663,387 @@ std::pair<int, int> write_level(const std::string& level) {
     return {cases, wrong};
 }
 
+// =============================== The sequences level ===============================
+//
+// A sequences case writes a file, then a series of steps change it — appends and updates by the owner, change files
+// made with an access key and applied by the owner, and holds/releases of the file's lock the runner makes as another
+// writer would — and then every check is read back. Mirrors conformance.py sequences_as_written and its helpers.
+
+std::vector<std::uint8_t> to_bytes(const std::string& s) {
+    return std::vector<std::uint8_t>(s.begin(), s.end());
+}
+
+void write_file_bytes(const fs::path& path, const std::vector<std::uint8_t>& data) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
+// A grant as the library takes it: the time it ends in milliseconds, where a case gives it as text.
+json timed(json grant) {
+    if (grant.contains("expires")) {
+        grant["expires"] = parse_moment(grant.at("expires").get<std::string>());
+    }
+    return grant;
+}
+
+// Stored files a step adds or replaces (spec 6.8), written through the open writer.
+void add_files(jazmin::writer& writer, const json& step) {
+    if (!step.contains("addFiles")) {
+        return;
+    }
+    for (const json& stored : step.at("addFiles")) {
+        const std::vector<std::uint8_t> data = stored_bytes(resolve(stored.at("content")));
+        json file_json = json::object();
+        for (const char* member : {"path", "type", "groups", "actions", "lock"}) {
+            if (stored.contains(member)) {
+                file_json[member] = stored.at(member);
+            }
+        }
+        writer.file(file_json.dump().c_str(), data.data(), data.size(), nullptr);
+    }
+}
+
+// An `append` step, by the file's owner: rows inserted, keys granted access, stored files added.
+void append_step(const json& given_case, const json& step, const fs::path& path) {
+    jazmin::secrets secrets;
+    json options = json::object();
+    if (step.contains("grants")) {
+        json grants = resolve(step.at("grants"));
+        for (std::size_t i = 0; i < grants.size(); ++i) {
+            const std::string name = "grant " + std::to_string(i);
+            secrets.set(name.c_str(), jazmin::secret(grants[i].at("key").get<std::string>()));
+            grants[i]["key"] = name;
+            grants[i] = timed(grants[i]);
+        }
+        options["grants"] = grants;
+    }
+    if (step.contains("removeFiles")) {
+        options["removeFiles"] = step.at("removeFiles");
+    }
+    jazmin::write_options wo;
+    if (given_case.contains("key")) {
+        wo.key(jazmin::secret(resolve(given_case.at("key")).get<std::string>()));
+    }
+    if (given_case.contains("password")) {
+        wo.password(jazmin::secret(resolve(given_case.at("password")).get<std::string>()));
+    }
+    wo.with_secrets(secrets);
+    wo.options(options.dump());
+    jazmin::writer writer = jazmin::append(path.string().c_str(), wo);
+    const json inserts = step.contains("insert") ? resolve(step.at("insert")) : json::array();
+    const std::vector<std::uint8_t> stream = arrow_stream(resolve(given_case.at("columns")), inserts);
+    for (std::size_t start = 0; start < stream.size(); start += 11) {
+        writer.rows(nullptr, "insert", stream.data() + start, std::min<std::size_t>(11, stream.size() - start));
+    }
+    add_files(writer, step);
+    const json done = json::parse(writer.finish());
+    if (done.at(0).at("inserted").get<std::size_t>() != inserts.size()) {
+        throw runner_error("append inserted " + done.at(0).at("inserted").dump() + ", not " +
+                           std::to_string(inserts.size()));
+    }
+}
+
+// An `update` step, by the file's owner: rows inserted and deleted, grants added or revoked, masks and locks set, the
+// document's settings given anew, stored files removed.
+void update_step(const json& given_case, const json& step, const fs::path& path) {
+    jazmin::secrets secrets;
+    json options = json::object();
+    json table = json::object();
+    int names = 0;
+    for (const char* member : {"grants", "revoke"}) {
+        if (!step.contains(member)) {
+            continue;
+        }
+        json entries = resolve(step.at(member));
+        const bool is_grants = std::string(member) == "grants";
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const std::string name = "key " + std::to_string(++names);
+            const std::string value = is_grants ? entries[i].at("key").get<std::string>() : entries[i].get<std::string>();
+            secrets.set(name.c_str(), jazmin::secret(value));
+            if (is_grants) {
+                entries[i]["key"] = name;
+                entries[i] = timed(entries[i]);
+            } else {
+                entries[i] = name;
+            }
+        }
+        options[member] = entries;
+    }
+    if (step.contains("delete")) {
+        table["delete"] = resolve(step.at("delete"));
+    }
+    if (step.contains("masks")) {
+        table["masks"] = step.at("masks");  // a mask given or changed; null takes it away
+    }
+    if (!table.empty()) {
+        options["tables"] = json::object({{"", table}});
+    }
+    if (step.contains("edit")) {
+        // conformance.py: {"edit": step["edit"]} when step["edit"] is truthy, else {} (edit turned off).
+        const json& edit = step.at("edit");
+        const bool on = !edit.is_null() && !(edit.is_boolean() && !edit.get<bool>()) &&
+                        !(edit.is_object() && edit.empty()) && !(edit.is_array() && edit.empty());
+        options["package"] = on ? json::object({{"edit", edit}}) : json::object();
+    }
+    if (step.contains("removeFiles")) {
+        options["removeFiles"] = step.at("removeFiles");
+    }
+    if (step.contains("locks")) {
+        json locks = json::array();
+        for (const json& lock : step.at("locks")) {
+            if (lock.contains("password")) {
+                const std::string id_text =
+                    lock.at("id").is_string() ? lock.at("id").get<std::string>() : lock.at("id").dump();
+                const std::string name = "lock " + id_text;
+                secrets.set(name.c_str(), jazmin::secret(lock.at("password").get<std::string>()));
+                json with_name = lock;
+                with_name["password"] = name;
+                locks.push_back(with_name);
+            } else {
+                locks.push_back(lock);
+            }
+        }
+        options["locks"] = locks;
+    }
+    jazmin::write_options wo;
+    if (given_case.contains("key")) {
+        wo.key(jazmin::secret(resolve(given_case.at("key")).get<std::string>()));
+    }
+    if (given_case.contains("password")) {
+        wo.password(jazmin::secret(resolve(given_case.at("password")).get<std::string>()));
+    }
+    wo.with_secrets(secrets);
+    wo.options(options.dump());
+    jazmin::writer writer = jazmin::update(path.string().c_str(), wo);
+    const json inserts = step.contains("insert") ? resolve(step.at("insert")) : json::array();
+    const std::vector<std::uint8_t> stream = arrow_stream(resolve(given_case.at("columns")), inserts);
+    for (std::size_t start = 0; start < stream.size(); start += 13) {
+        writer.rows("", "insert", stream.data() + start, std::min<std::size_t>(13, stream.size() - start));
+    }
+    add_files(writer, step);
+    const json done = json::parse(writer.finish());
+    if (done.at(0).at("inserted").get<std::size_t>() != inserts.size()) {
+        throw runner_error("update inserted " + done.at(0).at("inserted").dump() + ", not " +
+                           std::to_string(inserts.size()));
+    }
+    if (fs::exists(fs::path(path.string() + ".lock"))) {
+        throw runner_error("the lock is not given back");
+    }
+}
+
+// An `apply` step: what applying the change file gave, in the form of the step's expect. A dry run first, which says
+// the same and leaves the file as it was.
+json apply_step(const json& step, const std::vector<std::uint8_t>& change, const fs::path& path, const char* key) {
+    json options = json::object();
+    if (step.value("overwrite", false)) {
+        options["overwrite"] = true;
+    }
+    const std::vector<std::uint8_t> before = read_bytes(path);
+    json done;
+    try {
+        json dry = options;
+        dry["dryRun"] = true;
+        const std::string dry_opts = dry.dump();
+        const json tried = json::parse(jazmin::apply_changes(path.string().c_str(), change.data(), change.size(), key,
+                                                             nullptr, dry_opts.c_str()));
+        if (read_bytes(path) != before) {
+            throw runner_error("a dry run changed the file");
+        }
+        const std::string real_opts = options.empty() ? std::string() : options.dump();
+        done = json::parse(jazmin::apply_changes(path.string().c_str(), change.data(), change.size(), key, nullptr,
+                                                 real_opts.empty() ? nullptr : real_opts.c_str()));
+        if (!same(tried, done)) {
+            throw runner_error("a dry run said something other than the real apply");
+        }
+    } catch (const jazmin::error& e) {
+        if (read_bytes(path) != before) {
+            throw runner_error("a change file that was refused changed the file");
+        }
+        return json::object({{"error", kind_of(e)}});
+    }
+    for (const char* member : {"sender", "fileChanged", "updated", "added", "deleted", "conflicts", "refused"}) {
+        if (!done.contains(member)) {
+            throw runner_error("apply result is missing " + std::string(member));
+        }
+    }
+    if (fs::exists(fs::path(path.string() + ".lock"))) {
+        throw runner_error("the lock is not given back");
+    }
+    return json::object({{"updated", done.at("updated")},
+                         {"added", done.at("added")},
+                         {"deleted", done.at("deleted")},
+                         {"conflicts", done.at("conflicts").size()},
+                         {"refused", done.at("refused").size()}});
+}
+
+// A refused step leaves the file as it was and nothing of a writer's own beside it (spec 11, 11.2). Returns a reason it
+// did not, or empty.
+std::string refusal_kept(const fs::path& path, const fs::path& lock_path, const std::vector<std::uint8_t>& before,
+                         const std::optional<std::string>& held, const std::string& label) {
+    if (read_bytes(path) != before) {
+        return label + " changed the file";
+    }
+    const std::string base = path.filename().string();
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        const std::string name = entry.path().filename().string();
+        if (name != base && name != base + ".lock" && name.rfind(base, 0) == 0) {
+            return label + " left " + name + " beside the file";
+        }
+    }
+    if (!held.has_value()) {
+        if (fs::exists(lock_path)) {
+            return label + " left a lock file";
+        }
+    } else if (read_bytes(lock_path) != to_bytes(held.value())) {
+        return label + " changed the lock file";
+    }
+    return std::string();
+}
+
+std::pair<int, int> sequences_level(const std::string& level) {
+    int cases = 0;
+    int wrong = 0;
+    const fs::path folder = fs::temp_directory_path() / ("jazmin-cpp-" + level);
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+    int n = 0;
+    for (const fs::path& file : case_files(level)) {
+        const json group = read_json_file(file);
+        for (const json& test_case : group.at("cases")) {
+            ++cases;
+            const int idx = n++;
+            const std::string id = test_case.at("id").get<std::string>();
+            const fs::path path = folder / (std::to_string(idx) + ".jzm");
+            const fs::path lock_path = fs::path(path.string() + ".lock");
+            try {
+                write_case(test_case.at("write"), path, idx % 2 == 0 ? (std::size_t(1) << 20) : 5);
+            } catch (const jazmin::error& e) {
+                std::fprintf(stderr, "%s: refused with a %s error: %s\n", id.c_str(), kind_of(e).c_str(), e.what());
+                ++wrong;
+                continue;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "%s: runner error: %s\n", id.c_str(), e.what());
+                ++wrong;
+                continue;
+            }
+
+            std::map<std::string, std::vector<std::uint8_t>> change_files;
+            std::optional<std::string> held;  // the text a hold step wrote into <path>.lock; empty when none
+            std::string stopped;
+            try {
+                for (const json& entry : test_case.value("steps", json::array())) {
+                    for (auto it = entry.begin(); it != entry.end() && stopped.empty(); ++it) {
+                        const std::string kind = it.key();
+                        const json& step = it.value();
+                        if (kind == "hold") {
+                            write_file_bytes(lock_path, to_bytes(step.at("text").get<std::string>()));
+                            held = step.at("text").get<std::string>();
+                        } else if (kind == "release") {
+                            if (read_bytes(lock_path) != to_bytes(held.value_or(std::string()))) {
+                                stopped = "the lock file changed before release";
+                                break;
+                            }
+                            fs::remove(lock_path);
+                            held.reset();
+                        } else if (kind == "change") {
+                            const json rs = resolve(step);
+                            jazmin::open_options oo;
+                            oo.no_access_state();
+                            oo.key(jazmin::secret(rs.at("key").get<std::string>()));
+                            jazmin::reader reader = jazmin::open(path.string(), oo);
+                            json asked = json::object();
+                            for (const char* member : {"update", "add", "delete"}) {
+                                if (rs.contains(member)) {
+                                    asked[member] = rs.at(member);
+                                }
+                            }
+                            change_files[step.at("id").dump()] = reader.write_changes(asked.dump().c_str(), nullptr,
+                                                                                      nullptr).bytes();
+                        } else if (kind == "apply") {
+                            const bool refused_another =
+                                step.at("expect").value("refused", std::string()) == "another-writer";
+                            const std::vector<std::uint8_t> before = refused_another ? read_bytes(path)
+                                                                                     : std::vector<std::uint8_t>();
+                            const std::string owner = resolve(test_case.at("write").at("key")).get<std::string>();
+                            const json got = apply_step(step, change_files.at(step.at("change").dump()), path,
+                                                        owner.c_str());
+                            if (refused_another) {
+                                stopped = !got.contains("error")
+                                              ? ("applying " + step.at("change").dump() + " was not refused")
+                                              : refusal_kept(path, lock_path, before, held,
+                                                             "applying " + step.at("change").dump());
+                            } else if (!same(step.at("expect"), got)) {
+                                stopped = "applying " + step.at("change").dump() + " gave " + got.dump() + ", not " +
+                                          step.at("expect").dump();
+                            }
+                        } else {  // append or update
+                            const bool refuse = step.contains("expect");
+                            const std::vector<std::uint8_t> before = refuse ? read_bytes(path)
+                                                                            : std::vector<std::uint8_t>();
+                            try {
+                                if (kind == "append") {
+                                    append_step(test_case.at("write"), step, path);
+                                } else {
+                                    update_step(test_case.at("write"), step, path);
+                                }
+                            } catch (const jazmin::error& e) {
+                                if (!refuse) {
+                                    throw;
+                                }
+                                if (step.at("expect").value("refused", std::string()) != "another-writer") {
+                                    const json got = json::object({{"error", kind_of(e)}});
+                                    if (!same(step.at("expect"), got)) {
+                                        stopped = kind + " refused with " + got.dump() + ", not " +
+                                                  step.at("expect").dump();
+                                        break;
+                                    }
+                                }
+                                stopped = refusal_kept(path, lock_path, before, held, kind);
+                                continue;
+                            }
+                            if (refuse) {
+                                stopped = kind + " was not refused, expected " + step.at("expect").dump();
+                            }
+                        }
+                    }
+                    if (!stopped.empty()) {
+                        break;
+                    }
+                }
+            } catch (const jazmin::error& e) {
+                stopped = "a step is refused with a " + kind_of(e) + " error: " + e.what();
+            } catch (const std::exception& e) {
+                stopped = std::string("runner error: ") + e.what();
+            }
+            if (!stopped.empty()) {
+                std::fprintf(stderr, "%s: %s\n", id.c_str(), stopped.c_str());
+                ++wrong;
+                continue;
+            }
+            bool bad = false;
+            for (const json& check : test_case.at("checks")) {
+                std::string why;
+                try {
+                    why = failure(check, path, false);
+                } catch (const std::exception& e) {
+                    why = std::string("runner error: ") + e.what();
+                }
+                if (!why.empty()) {
+                    std::fprintf(stderr, "%s %s: %s\n", id.c_str(), check.at("do").dump().c_str(), why.c_str());
+                    bad = true;
+                }
+            }
+            if (bad) {
+                ++wrong;
+            }
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1684,8 +2065,8 @@ int main(int argc, char** argv) {
 
     int failures = 0;
     for (const std::string& level : levels) {
-        if (level == "write") {
-            const std::pair<int, int> result = write_level(level);
+        if (level == "write" || level == "sequences") {
+            const std::pair<int, int> result = level == "write" ? write_level(level) : sequences_level(level);
             std::fprintf(stdout, "level %s: %d of %d cases pass\n", level.c_str(), result.first - result.second,
                          result.first);
             failures += result.second;

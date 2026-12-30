@@ -992,6 +992,16 @@ public:
             return jazmin_read_file(handle_, path, start, end, out, e);
         });
     }
+
+    // A change file (spec 7.9) the holder of this reader's key wants applied, for the owner to apply with
+    // apply_changes. changes_json has optional update/add/delete; key or password seals it (both null for a file with
+    // neither, and for a shared file opened with an access key). Returns the change file's bytes.
+    buffer write_changes(const char* changes_json, const char* key, const char* password, error_info& err) noexcept {
+        return buffer_out(err, [&](jazmin_buffer* out, jazmin_error** e) {
+            return jazmin_write_changes(handle_, changes_json, key, password, out, e);
+        });
+    }
+
     file_stream open_file(const char* path, error_info& err) noexcept {
         if (!valid(err)) {
             return file_stream();
@@ -1089,6 +1099,9 @@ public:
     }
     buffer read_file(const char* path, std::uint64_t start = 0, std::uint64_t end = UINT64_MAX) {
         return detail::checked([&](error_info& e) { return read_file(path, start, end, e); });
+    }
+    buffer write_changes(const char* changes_json, const char* key = nullptr, const char* password = nullptr) {
+        return detail::checked([&](error_info& e) { return write_changes(changes_json, key, password, e); });
     }
     file_stream open_file(const char* path) {
         return detail::checked([&](error_info& e) { return open_file(path, e); });
@@ -1555,6 +1568,21 @@ inline std::string compact(const char* path, const char* key, const char* passwo
     return buffer(out).str();
 }
 
+// Applies a change file (jazmin_apply_changes, spec 7.9) — its `len` bytes at `change` — to the file at path; returns
+// the result JSON ({"sender", "fileChanged", "updated", "added", "deleted", "conflicts", "refused"}). key/password open
+// the file (a shared file takes its owner key); both null for a file with neither. options_json may be null
+// ({"overwrite", "dryRun", "keyId", "receivedAt"}).
+inline std::string apply_changes(const char* path, const std::uint8_t* change, std::size_t len, const char* key,
+                                 const char* password, const char* options_json, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    if (!detail::take_status(jazmin_apply_changes(path, change, len, key, password, options_json, &out, &c_error),
+                             c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
 // Rotates a file's key or password (jazmin_rotate_key): new_key/new_password are the new secrets (either may be null to
 // keep that one). Returns the result JSON. options_json may be null.
 inline std::string rotate_key(const char* path, const char* key, const char* password, const char* new_key,
@@ -1601,6 +1629,12 @@ inline std::string generate(const char* what, const char* owner_key = nullptr) {
 inline std::string compact(const char* path, const char* key = nullptr, const char* password = nullptr,
                            const char* options_json = nullptr) {
     return detail::checked([&](error_info& e) { return compact(path, key, password, options_json, e); });
+}
+inline std::string apply_changes(const char* path, const std::uint8_t* change, std::size_t len,
+                                 const char* key = nullptr, const char* password = nullptr,
+                                 const char* options_json = nullptr) {
+    return detail::checked(
+        [&](error_info& e) { return apply_changes(path, change, len, key, password, options_json, e); });
 }
 inline std::string rotate_key(const char* path, const char* key, const char* password, const char* new_key,
                               const char* new_password, const char* options_json = nullptr) {
