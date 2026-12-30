@@ -377,10 +377,10 @@ jazmin::query query_of(const json& action, const std::optional<std::string>& tab
         q.select(action.at("select").get<std::vector<std::string>>());
     }
     if (action.contains("offset")) {
-        q.offset(action.at("offset").get<std::uint64_t>());
+        q.offset(action.at("offset").get<std::int64_t>());
     }
     if (action.contains("limit")) {
-        q.limit(action.at("limit").get<std::uint64_t>());
+        q.limit(action.at("limit").get<std::int64_t>());
     }
     if (action.contains("reverse")) {
         q.reverse(action.at("reverse").get<bool>());

@@ -520,12 +520,12 @@ public:
         has_select_ = true;
         return *this;
     }
-    query& offset(std::uint64_t value) {
+    query& offset(std::int64_t value) {
         offset_ = value;
         has_offset_ = true;
         return *this;
     }
-    query& limit(std::uint64_t value) {
+    query& limit(std::int64_t value) {
         limit_ = value;
         has_limit_ = true;
         return *this;
@@ -582,10 +582,10 @@ private:
             w.end_array();
         }
         if (has_offset_) {
-            w.key("offset").number_u(offset_);
+            w.key("offset").number(offset_);
         }
         if (has_limit_) {
-            w.key("limit").number_u(limit_);
+            w.key("limit").number(limit_);
         }
         if (has_reverse_) {
             w.key("reverse").boolean(reverse_);
@@ -616,8 +616,8 @@ private:
     std::string filter_;
     std::vector<std::string> select_;
     std::vector<std::string> reveal_columns_;
-    std::uint64_t offset_ = 0;
-    std::uint64_t limit_ = 0;
+    std::int64_t offset_ = 0;
+    std::int64_t limit_ = 0;
     reveal_mode reveal_mode_ = reveal_mode::none;
     bool reverse_ = false;
     bool masked_as_one_ = false;
