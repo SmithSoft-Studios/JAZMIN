@@ -18,7 +18,10 @@ applies change files:** what the holder of a key wants changed, sent to the file
 text:** a table's rows as CSV, and rows for a table from CSV, a piece at a time. **It gives a file new keys:** another
 key or password, and for a shared file a new owner key with a new access key for every grant.
 
-It is not published: build it from this repository. Until 1.0 a function may still change between versions.
+It is being given out as a per-system archive — this header, the shared and static libraries, a CMake package
+(`find_package(jazmin)`) and pkg-config — built by [`.github/workflows/c-package.yml`](../../.github/workflows/c-package.yml)
+for Linux (x86-64, arm64), macOS (arm64, x86-64) and Windows (x86-64). The first release is the owner's; until it is
+tagged, build it from this repository (below). Until 1.0 a function may still change between versions.
 
 ## Build it
 

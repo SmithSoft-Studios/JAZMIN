@@ -196,4 +196,8 @@ changed the first, tightened the second and the fourth, and accepted the others.
    dependency of the library. Accepted. With decision 1 the crate is as small as this note first said: the first
    proposal would have had it build Arrow structures in `unsafe` code, which the note did not say.
 5. **Nothing published yet.** Accepted: until the first package uses it, the header may change, and people build it
-   from this repository. It gets the version 0.1, and a promise to stay stable comes with 1.0.
+   from this repository. It gets the version 0.1, and a promise to stay stable comes with 1.0. **Being given out now
+   (2026-12-30):** the C++ layer ([cpp.md](cpp.md), step 1) is giving the C library out as a per-system archive — the
+   header, the shared and static libraries, a CMake package and pkg-config, built by `.github/workflows/c-package.yml`.
+   This is the first time the interface is published; "may still change until 1.0" holds. The first release is the
+   owner's.

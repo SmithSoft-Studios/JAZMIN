@@ -17,6 +17,7 @@ name: C package
 on:
   push:
     branches: [main]
+    tags: ['c-v*']
     paths:
       - rust/**
       - cpp/**
@@ -144,8 +145,7 @@ jobs:
           LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$JAZMIN_WORK/use-pc" | tee out-pc.txt
           grep -q 'interface version 1$' out-pc.txt
 
-  # The SHA-256 of every archive, gathered in one place. On a tag, after the owner's approval, the archives are
-  # attached to the release; nothing is sent otherwise.
+  # The SHA-256 of every archive, gathered in one place. It is printed on every run; a release attaches it (below).
   checksums:
     name: Checksums
     needs: use
@@ -161,3 +161,43 @@ jobs:
           cd archives
           ls -l
           sha256sum *.tar.gz | tee "$GITHUB_STEP_SUMMARY"
+
+  # A release: a tag of the C library's version line (git tag c-v0.1.0 && git push origin c-v0.1.0; see
+  # docs/CONTRIBUTING.md, "Releasing the C library"). Nothing is attached unless a tag started the run, the tag matches
+  # the version in rust/jazmin-c/Cargo.toml, and every build and every use of an archive passed. The `release`
+  # environment waits for the owner's approval. The archives attached are the ones that were tested, with the SHA-256
+  # of each; nothing is built again. (release.yml starts on v*, so a c-v* tag does not start it.)
+  publish:
+    name: Attach the archives to the release
+    needs: [use, checksums]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: jazmin-c-*
+          path: archives
+          merge-multiple: true
+      - name: The tag matches the C library's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/jazmin-c/Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "c-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME and rust/jazmin-c/Cargo.toml $version must match (expected c-v$version)"
+            exit 1
+          fi
+      - name: Attach the archives, with the SHA-256 of each
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd archives
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              --notes "The JAZMIN C library $GITHUB_REF_NAME, one archive per system. The SHA-256 of each is in SHA256SUMS.txt."
+          fi
+          gh release upload "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

@@ -78,7 +78,8 @@ dotnet add package Jazmin               # .NET 10
 dotnet add package Jazmin.AspNetCore    # .NET: serve embedded files from ASP.NET Core
 pip install jazmin                      # Python 3.9 and later: reads, writes and updates files
 # Java 22 and later (Maven Central): za.co.smithsoft:jazmin:0.2.0, see java/README.md
-# C (and languages that call a C library): built from this repository, see rust/jazmin-c/README.md
+# C and C++ (and languages that call a C library): a per-system archive (header, libraries, CMake, pkg-config),
+#   see rust/jazmin-c/README.md and docs/design/cpp.md; the first release is pending
 ```
 
 ## Documentation
