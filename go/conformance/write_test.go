@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go.smithsoft.co.za/jazmin"
 )
@@ -20,6 +22,7 @@ var writingLevels = []string{"write"}
 type aWriteCase struct {
 	id        string
 	write     map[string]any
+	steps     []map[string]any // each a single-key step object (sequences level); nil for the write level
 	checks    []map[string]any
 	expectErr string
 }
@@ -47,6 +50,9 @@ func loadWriteCases(t *testing.T, path string) []aWriteCase {
 			id:        str(resolved["id"]),
 			write:     asMap(resolved["write"]),
 			expectErr: str(asMap(resolved["expect"])["error"]),
+		}
+		for _, st := range asSlice(resolved["steps"]) {
+			wc.steps = append(wc.steps, asMap(st))
 		}
 		for _, ch := range asSlice(resolved["checks"]) {
 			wc.checks = append(wc.checks, asMap(ch))
@@ -110,11 +116,11 @@ type tableData struct {
 // writeCase writes a case's file through the library: Create with the options the case gives, each table's rows as an
 // Arrow IPC stream, then the stored files, then Finish. An error (a refusal) is returned for the caller to check.
 func writeCase(write map[string]any, path string) error {
-	tables, optionsJSON, key, password, err := buildCreate(write)
+	tables, optionsJSON, key, password, secrets, err := buildCreate(write)
 	if err != nil {
 		return err
 	}
-	writer, err := jazmin.Create(path, jazmin.WriteOptions{Key: key, Password: password, OptionsJSON: optionsJSON})
+	writer, err := jazmin.Create(path, jazmin.WriteOptions{Key: key, Password: password, OptionsJSON: optionsJSON, Secrets: secrets})
 	if err != nil {
 		return err
 	}
@@ -140,7 +146,7 @@ func writeCase(write map[string]any, path string) error {
 
 // buildCreate turns a case's "write" into the tables' data, the options JSON for jazmin_create (everything but the
 // data, the key and the password), and the key and password themselves.
-func buildCreate(write map[string]any) (tables []tableData, optionsJSON, key, password string, err error) {
+func buildCreate(write map[string]any) (tables []tableData, optionsJSON, key, password string, secrets map[string]string, err error) {
 	options := map[string]any{}
 	for _, member := range []string{"metadata", "chunkRows", "chunkBytes", "codec", "level", "kdfIterations", "sortedBy", "links", "compactIndexes"} {
 		if v, ok := write[member]; ok {
@@ -160,11 +166,11 @@ func buildCreate(write map[string]any) (tables []tableData, optionsJSON, key, pa
 			specs = append(specs, spec)
 			columns, convErr := toColSpecs(table["columns"])
 			if convErr != nil {
-				return nil, "", "", "", convErr
+				return nil, "", "", "", nil, convErr
 			}
 			rows, convErr := toRaws(table["rows"])
 			if convErr != nil {
-				return nil, "", "", "", convErr
+				return nil, "", "", "", nil, convErr
 			}
 			tables = append(tables, tableData{name: str(table["name"]), columns: columns, rows: rows})
 		}
@@ -175,11 +181,11 @@ func buildCreate(write map[string]any) (tables []tableData, optionsJSON, key, pa
 		}
 		columns, convErr := toColSpecs(write["columns"])
 		if convErr != nil {
-			return nil, "", "", "", convErr
+			return nil, "", "", "", nil, convErr
 		}
 		rows, convErr := toRaws(write["rows"])
 		if convErr != nil {
-			return nil, "", "", "", convErr
+			return nil, "", "", "", nil, convErr
 		}
 		tables = append(tables, tableData{name: "", columns: columns, rows: rows})
 	}
@@ -192,11 +198,66 @@ func buildCreate(write map[string]any) (tables []tableData, optionsJSON, key, pa
 			options[member] = v
 		}
 	}
+	secrets = secretize(options)
 	encoded, err := json.Marshal(options)
 	if err != nil {
-		return nil, "", "", "", err
+		return nil, "", "", "", nil, err
 	}
-	return tables, string(encoded), str(write["key"]), str(write["password"]), nil
+	return tables, string(encoded), str(write["key"]), str(write["password"]), secrets, nil
+}
+
+// secretize moves every secret an options object names by value — the keys of grants (in "access" or at the top
+// level), the passwords and tokens of locks, and the access keys of "revoke" — into a secret set under generated
+// names, and puts those names in their place, as jazmin_create and the other writers require. It returns nil when
+// there are none, so a plain file is still written with no secrets.
+func secretize(options map[string]any) map[string]string {
+	secrets := map[string]string{}
+	add := func(value string) string {
+		name := "s" + strconv.Itoa(len(secrets))
+		secrets[name] = value
+		return name
+	}
+	grantsIn := func(container map[string]any) {
+		for _, each := range asSlice(container["grants"]) {
+			grant := asMap(each)
+			if key, ok := grant["key"].(string); ok {
+				grant["key"] = add(key)
+			}
+			if token, ok := grant["unlockToken"].(string); ok {
+				grant["unlockToken"] = add(token)
+			}
+			// A grant's expiry, which the suite writes as a time, is given to the C interface as milliseconds.
+			if when, ok := grant["expires"].(string); ok {
+				if moment, err := time.Parse(time.RFC3339, when); err == nil {
+					grant["expires"] = float64(moment.UnixMilli())
+				}
+			}
+		}
+	}
+	grantsIn(options)
+	if access := asMap(options["access"]); access != nil {
+		grantsIn(access)
+	}
+	for _, each := range asSlice(options["locks"]) {
+		lock := asMap(each)
+		if password, ok := lock["password"].(string); ok {
+			lock["password"] = add(password)
+		}
+		if token, ok := lock["unlockToken"].(string); ok {
+			lock["unlockToken"] = add(token)
+		}
+	}
+	if revoke := asSlice(options["revoke"]); revoke != nil {
+		names := make([]any, len(revoke))
+		for i, key := range revoke {
+			names[i] = add(str(key))
+		}
+		options["revoke"] = names
+	}
+	if len(secrets) == 0 {
+		return nil
+	}
+	return secrets
 }
 
 func toColSpecs(v any) ([]colSpec, error) {

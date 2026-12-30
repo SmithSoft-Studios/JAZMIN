@@ -58,6 +58,8 @@ type native struct {
 	writerFile   func(writer uintptr, fileJSON *byte, data []byte, length uint64, fromPath *byte, errOut *uintptr) int32
 	writerFinish func(writer uintptr, out *cBuffer, errOut *uintptr) int32
 	writerFree   func(writer uintptr)
+	writeChanges func(reader uintptr, changesJSON, key, password *byte, out *cBuffer, errOut *uintptr) int32
+	applyChanges func(path *byte, change []byte, length uint64, key, password, options *byte, out *cBuffer, errOut *uintptr) int32
 }
 
 var (
@@ -122,6 +124,8 @@ func load() (*native, error) {
 	purego.RegisterLibFunc(&n.writerFile, handle, "jazmin_writer_file")
 	purego.RegisterLibFunc(&n.writerFinish, handle, "jazmin_writer_finish")
 	purego.RegisterLibFunc(&n.writerFree, handle, "jazmin_writer_free")
+	purego.RegisterLibFunc(&n.writeChanges, handle, "jazmin_write_changes")
+	purego.RegisterLibFunc(&n.applyChanges, handle, "jazmin_apply_changes")
 	return n, nil
 }
 
