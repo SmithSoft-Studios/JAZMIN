@@ -160,3 +160,35 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+
+  # Time and memory of reading through jazmin.hpp against the C interface, on the same file and the same workload
+  # (open the file and read its first table as an Arrow stream, a piece at a time, keeping none), as rust/bench and
+  # java/bench measure it. Indicative figures from a shared CI runner; re-run on your own hardware before quoting.
+  benchmark:
+    name: Benchmark (reading)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Make the benchmark file (200,000 rows, nine columns, plain)
+        run: node rust/bench/make-file.mjs big.jzm 200000
+
+      - name: C baseline (rust/bench/c-stream.c)
+        run: |
+          cc -O2 -I rust/jazmin-c/include rust/bench/c-stream.c -o c-stream -L rust/target/release -ljazmin_c
+          echo "### C — the C interface directly"
+          LD_LIBRARY_PATH=rust/target/release ./c-stream big.jzm 7
+
+      - name: C++ through jazmin.hpp (cpp/bench/read_all.cpp)
+        run: |
+          c++ -O2 -std=c++17 -Wall -Wextra -Wpedantic -Werror -I cpp/include -I rust/jazmin-c/include \
+            cpp/bench/read_all.cpp -o cpp-read-all -L rust/target/release -ljazmin_c
+          echo "### C++ — through jazmin.hpp"
+          LD_LIBRARY_PATH=rust/target/release ./cpp-read-all big.jzm 7
