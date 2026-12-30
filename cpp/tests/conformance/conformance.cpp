@@ -2010,8 +2010,12 @@ std::pair<int, int> sequences_level(const std::string& level) {
                             change_files[step.at("id").dump()] = reader.write_changes(asked.dump().c_str(), nullptr,
                                                                                       nullptr).bytes();
                         } else if (kind == "apply") {
-                            const bool refused_another =
-                                step.at("expect").value("refused", std::string()) == "another-writer";
+                            // `refused` is a count for a normal apply, and the string "another-writer" for the one case
+                            // where another writer holds the lock.
+                            const json& expect = step.at("expect");
+                            const bool refused_another = expect.contains("refused") &&
+                                                         expect.at("refused").is_string() &&
+                                                         expect.at("refused").get<std::string>() == "another-writer";
                             const std::vector<std::uint8_t> before = refused_another ? read_bytes(path)
                                                                                      : std::vector<std::uint8_t>();
                             const std::string owner = resolve(test_case.at("write").at("key")).get<std::string>();
@@ -2040,7 +2044,10 @@ std::pair<int, int> sequences_level(const std::string& level) {
                                 if (!refuse) {
                                     throw;
                                 }
-                                if (step.at("expect").value("refused", std::string()) != "another-writer") {
+                                const json& expect = step.at("expect");
+                                const bool another = expect.contains("refused") && expect.at("refused").is_string() &&
+                                                     expect.at("refused").get<std::string>() == "another-writer";
+                                if (!another) {
                                     const json got = json::object({{"error", kind_of(e)}});
                                     if (!same(step.at("expect"), got)) {
                                         stopped = kind + " refused with " + got.dump() + ", not " +
