@@ -18,8 +18,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   library's only dependency is purego; a conformance runner in a separate sub-module (so Apache Arrow for Go stays out
   of the library) passes **every reading level of the shared suite** — plain, query, encrypted, shared, files, signed
   and merged. CI builds and tests it on Linux, macOS and Windows. **New binding over the existing C interface — no
-  format or crypto change.** Writing and packaging (an embedded library per system) come in later steps. See
+  format or crypto change.** Packaging (an embedded library per system) comes in a later step. See
   `docs/design/go.md`.
+- **Go: the writing binding (`go.smithsoft.co.za/jazmin`), step 2, work in progress.** Adds the writing surface, by the
+  same route (the C interface via purego, no cgo), so Go writes exactly what JS, .NET, Python, C and Java write:
+  `Create` / `Append` / `Update` returning a `Writer`, with `Rows` (an Apache Arrow IPC stream), `RowsCSV` / `RowsJSON`
+  / `RowsXML` and their `…File` variants (a whole CSV/JSON/XML document, or a file on disk streamed below its size, with
+  no Arrow library), `File` (a stored file), and `Finish` reporting a row per table; `WriteOptions` with a `Secrets`
+  map so keys, passwords and tokens stay out of the options JSON. Change files with `Reader.WriteChanges` and
+  `ApplyChanges`; `Compact`; `RotateKey` and `RotateOwnerKey`; and `GenerateKey` / `GenerateAccessKey` /
+  `GenerateUnlockToken` / `GenerateFileUnlockToken`. The library stays purego-only; the conformance runner passes
+  **both writing levels of the shared suite** — `write` and `sequences` — alongside the reading levels. **New binding
+  over the existing C interface — no format or crypto change.** See `docs/USER-GUIDE.md` §31.
 - **Core, Python, C and Java: a table's rows as a JSON Schema in one call (`Table::json_schema()` (Rust core),
   `reader.json_schema()` (Python), `jazmin_json_schema(reader, table, out, error)` (C), `JazminReader.jsonSchema(table)`
   (Java)).** Ports Part 1 of J-8 from the JS/.NET reference to the four remaining surfaces: a JSON Schema (draft

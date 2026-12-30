@@ -2,3 +2,4 @@
 *.exe
 *.test
 /examples/reading/reading
+/examples/writing/writing
