@@ -1,0 +1,57 @@
+# Tests jazmin.hpp (the C++ header, docs/design/cpp.md step 2) against a C library built from this repository. This
+# builds and runs the header's tests; it does not release anything (c-package.yml gives the C library out). The full
+# compiler matrix, the sanitizers, valgrind, the fuzz target and the conformance suite are added in later steps.
+name: C++ header
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - cpp/**
+      - rust/**
+      - .github/workflows/cpp.yml
+  pull_request:
+    paths:
+      - cpp/**
+      - rust/jazmin-c/**
+      - rust/jazmin/**
+      - rust/Cargo.lock
+      - rust/rust-toolchain.toml
+      - .github/workflows/cpp.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The reading surface, compiled on GCC and Clang as C++17 and C++20, with warnings as errors, and the smoke test run
+  # both with exceptions and with JAZMIN_NO_EXCEPTIONS. macOS, Windows, the sanitizers and the conformance suite follow.
+  reading:
+    name: Reading (${{ matrix.compiler }}, C++${{ matrix.std }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        std: ['17', '20']
+    env:
+      CXX: ${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
