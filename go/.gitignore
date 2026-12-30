@@ -1,0 +1,4 @@
+# Go build artifacts: binaries are built fresh and never committed.
+*.exe
+*.test
+/examples/reading/reading

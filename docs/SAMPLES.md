@@ -9,6 +9,14 @@ numbered sections of the two quickstarts, each printing what it shows:
 - **Demo:** a page of the demo gallery, [`js/examples/from-disk`](../js/examples/from-disk) (`node examples/from-disk/make.mjs`
   in `js/`, then open `examples/from-disk/site/index.html`). Each page says at the top what it shows.
 
+Python and Java have their own quickstarts ([`python/examples/quickstart.py`](../python/examples/quickstart.py),
+[`java/examples/Quickstart.java`](../java/examples/Quickstart.java)) and prove every feature they cover against the
+shared conformance suite. **Go** reads JAZMIN files (writing comes later): its quickstart is
+[`go/examples/reading`](../go/examples/reading/main.go) (`JAZMIN_LIBRARY=… go run ./examples/reading <file.jzm>` in
+`go/`), and its coverage of the reading rows below — open, describe, count, filters, exports, Arrow streams, stored
+files, masked columns, locks and publisher signatures — is proved by the Go conformance runner passing every reading
+level, rather than numbered here while the binding is in progress. See [USER-GUIDE §30](USER-GUIDE.md#30-go-reading).
+
 A feature added later gets a row here, a quickstart section in both languages, and a demo when people see it in a
 viewer.
 
