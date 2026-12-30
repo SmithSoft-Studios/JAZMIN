@@ -1292,7 +1292,8 @@ public:
             return false;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_secrets_set(handle_, name, value.c_str(), &c_error), c_error, err);
+        const jazmin_status status = jazmin_secrets_set(handle_, name, value.c_str(), &c_error);
+        return detail::take_status(status, c_error, err);
     }
 
     // The secret of a name, as text (for the new keys a rotation puts here). A name the set has not is an error.
@@ -1303,7 +1304,8 @@ public:
         }
         jazmin_buffer out = detail::empty_buffer();
         jazmin_error* c_error = nullptr;
-        if (!detail::take_status(jazmin_secrets_get(handle_, name, &out, &c_error), c_error, err)) {
+        const jazmin_status status = jazmin_secrets_get(handle_, name, &out, &c_error);
+        if (!detail::take_status(status, c_error, err)) {
             return buffer();
         }
         return buffer(out);
@@ -1328,7 +1330,8 @@ public:
             return true;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_secrets_new(&handle_, &c_error), c_error, err);
+        const jazmin_status status = jazmin_secrets_new(&handle_, &c_error);
+        return detail::take_status(status, c_error, err);
     }
 
 private:
@@ -1411,7 +1414,8 @@ public:
             return false;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_writer_rows(handle_, table, how, data, len, &c_error), c_error, err);
+        const jazmin_status status = jazmin_writer_rows(handle_, table, how, data, len, &c_error);
+        return detail::take_status(status, c_error, err);
     }
     bool rows(const char* table, const char* how, const std::vector<std::uint8_t>& data, error_info& err) noexcept {
         return rows(table, how, data.data(), data.size(), err);
@@ -1424,8 +1428,8 @@ public:
             return false;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_writer_csv(handle_, table, how, data, len, options_json, &c_error), c_error,
-                                   err);
+        const jazmin_status status = jazmin_writer_csv(handle_, table, how, data, len, options_json, &c_error);
+        return detail::take_status(status, c_error, err);
     }
 
     // Rows as JSON text (spec 10.1); from_path streams the file (data null, len 0), else the bytes are given whole.
@@ -1435,8 +1439,8 @@ public:
             return false;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_writer_json(handle_, table, how, from_path, data, len, &c_error), c_error,
-                                   err);
+        const jazmin_status status = jazmin_writer_json(handle_, table, how, from_path, data, len, &c_error);
+        return detail::take_status(status, c_error, err);
     }
 
     // Rows as XML text (spec 10.3); from_path streams the file (data null, len 0), else the bytes are given whole.
@@ -1446,7 +1450,8 @@ public:
             return false;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_writer_xml(handle_, table, how, from_path, data, len, &c_error), c_error, err);
+        const jazmin_status status = jazmin_writer_xml(handle_, table, how, from_path, data, len, &c_error);
+        return detail::take_status(status, c_error, err);
     }
 
     // A stored file (spec 6.8): file_json describes it ({"path", "type", "groups", "actions", "lock"} or a page);
@@ -1457,7 +1462,8 @@ public:
             return false;
         }
         jazmin_error* c_error = nullptr;
-        return detail::take_status(jazmin_writer_file(handle_, file_json, data, len, from_path, &c_error), c_error, err);
+        const jazmin_status status = jazmin_writer_file(handle_, file_json, data, len, from_path, &c_error);
+        return detail::take_status(status, c_error, err);
     }
 
     // Writes the file and returns the result JSON (an array of {"table", "rowCount", "inserted", "updated", "deleted",
@@ -1468,7 +1474,8 @@ public:
         }
         jazmin_buffer out = detail::empty_buffer();
         jazmin_error* c_error = nullptr;
-        if (!detail::take_status(jazmin_writer_finish(handle_, &out, &c_error), c_error, err)) {
+        const jazmin_status status = jazmin_writer_finish(handle_, &out, &c_error);
+        if (!detail::take_status(status, c_error, err)) {
             return std::string();
         }
         return buffer(out).str();
@@ -1553,7 +1560,8 @@ inline writer update(const char* path, const write_options& options, error_info&
 inline std::string generate(const char* what, const char* owner_key, error_info& err) noexcept {
     jazmin_buffer out = detail::empty_buffer();
     jazmin_error* c_error = nullptr;
-    if (!detail::take_status(jazmin_generate(what, owner_key, &out, &c_error), c_error, err)) {
+    const jazmin_status status = jazmin_generate(what, owner_key, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
         return std::string();
     }
     return buffer(out).str();
@@ -1565,7 +1573,8 @@ inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const 
                                const char* options_json, error_info& err) noexcept {
     jazmin_buffer out = detail::empty_buffer();
     jazmin_error* c_error = nullptr;
-    if (!detail::take_status(jazmin_csv_columns(data, len, from_path, options_json, &out, &c_error), c_error, err)) {
+    const jazmin_status status = jazmin_csv_columns(data, len, from_path, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
         return std::string();
     }
     return buffer(out).str();
@@ -1577,7 +1586,8 @@ inline std::string compact(const char* path, const char* key, const char* passwo
                            error_info& err) noexcept {
     jazmin_buffer out = detail::empty_buffer();
     jazmin_error* c_error = nullptr;
-    if (!detail::take_status(jazmin_compact(path, key, password, options_json, &out, &c_error), c_error, err)) {
+    const jazmin_status status = jazmin_compact(path, key, password, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
         return std::string();
     }
     return buffer(out).str();
@@ -1591,8 +1601,8 @@ inline std::string apply_changes(const char* path, const std::uint8_t* change, s
                                  const char* password, const char* options_json, error_info& err) noexcept {
     jazmin_buffer out = detail::empty_buffer();
     jazmin_error* c_error = nullptr;
-    if (!detail::take_status(jazmin_apply_changes(path, change, len, key, password, options_json, &out, &c_error),
-                             c_error, err)) {
+    const jazmin_status status = jazmin_apply_changes(path, change, len, key, password, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
         return std::string();
     }
     return buffer(out).str();
@@ -1604,9 +1614,9 @@ inline std::string rotate_key(const char* path, const char* key, const char* pas
                               const char* new_password, const char* options_json, error_info& err) noexcept {
     jazmin_buffer out = detail::empty_buffer();
     jazmin_error* c_error = nullptr;
-    if (!detail::take_status(
-            jazmin_rotate_key(path, key, password, new_key, new_password, options_json, &out, &c_error), c_error,
-            err)) {
+    const jazmin_status status =
+        jazmin_rotate_key(path, key, password, new_key, new_password, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
         return std::string();
     }
     return buffer(out).str();
@@ -1621,8 +1631,8 @@ inline std::string rotate_owner_key(const char* path, const char* owner_key, con
     }
     jazmin_buffer out = detail::empty_buffer();
     jazmin_error* c_error = nullptr;
-    if (!detail::take_status(jazmin_rotate_owner_key(path, owner_key, new_owner_key, made.raw(), &out, &c_error),
-                             c_error, err)) {
+    const jazmin_status status = jazmin_rotate_owner_key(path, owner_key, new_owner_key, made.raw(), &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
         return std::string();
     }
     return buffer(out).str();
