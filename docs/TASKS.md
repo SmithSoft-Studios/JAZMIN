@@ -73,7 +73,8 @@ page-settings validation moved into core as `JazminPageSettings.Check` (so it ne
 #569 item.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
-Go design note drafted: [go.md](design/go.md) (2026-12-29), awaiting the owner's decisions.
+Go merged on main: reading (#652), writing (#653), packaging (#654); its release is the owner's. C++ design note
+drafted: [cpp.md](design/cpp.md) (2026-12-30), awaiting the owner's decisions.
 
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 

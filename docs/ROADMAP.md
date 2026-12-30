@@ -141,7 +141,8 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 - **Phase 2 — Tier 2 parity + #569** (Python/.NET report and PDF helpers — the Scout "report code beyond JavaScript"
   need).
 - **Phase 3 — new languages, on a now-complete C interface:** #570 Go → #572 C++ → #571 Swift. Design-first each.
-  The Go design note is drafted ([go.md](design/go.md), 2026-12-29), awaiting the owner's decisions.
+  Go is on main — reading (#652), writing (#653) and packaging (#654) merged; its release is the owner's. The C++
+  design note is drafted ([cpp.md](design/cpp.md), 2026-12-30), awaiting the owner's decisions.
 - **Phase 4 — the root key** (see below).
 
 ### Parallel track — agentic development (net-new, not gated on parity)
