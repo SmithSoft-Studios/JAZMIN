@@ -48,6 +48,7 @@ jobs:
           cmake -S cpp/tests -B build
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DJAZMIN_CONFORMANCE=OFF
           -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
 
       - name: Build
@@ -55,3 +56,28 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  # The conformance suite's reading levels, run through the wrapper (the same cases the other libraries run). It decodes
+  # the Arrow IPC rows with nanoarrow and parses the cases with nlohmann/json, both fetched at configure time.
+  conformance:
+    name: Conformance (reading)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c --features test-roots
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DJAZMIN_CONFORMANCE=ON
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run the conformance reading levels
+        run: ctest --test-dir build --output-on-failure -R conformance
