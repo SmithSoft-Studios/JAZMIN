@@ -540,12 +540,12 @@ public:
         return *this;
     }
     query& reveal_all(bool value = true) {
-        reveal_kind_ = value ? reveal::all_true : reveal::all_false;
+        reveal_mode_ = value ? reveal_mode::all_true : reveal_mode::all_false;
         return *this;
     }
     query& reveal(std::vector<std::string> columns) {
         reveal_columns_ = std::move(columns);
-        reveal_kind_ = reveal::columns;
+        reveal_mode_ = reveal_mode::columns;
         return *this;
     }
 
@@ -562,10 +562,10 @@ public:
     std::string query_filter_json() const { return has_filter_ ? filter_ : std::string(); }
 
 private:
-    enum class reveal { none, all_true, all_false, columns };
+    enum class reveal_mode { none, all_true, all_false, columns };
 
     std::string build(bool include_masked) const {
-        bool masked = include_masked && (masked_as_one_ || reveal_kind_ != reveal::none);
+        bool masked = include_masked && (masked_as_one_ || reveal_mode_ != reveal_mode::none);
         if (!has_filter_ && !has_select_ && !has_offset_ && !has_limit_ && !has_reverse_ && !masked) {
             return std::string();
         }
@@ -598,11 +598,11 @@ private:
         return w.str();
     }
     void write_reveal(detail::json_writer& w) const {
-        switch (reveal_kind_) {
-            case reveal::none: break;
-            case reveal::all_true: w.key("reveal").boolean(true); break;
-            case reveal::all_false: w.key("reveal").boolean(false); break;
-            case reveal::columns:
+        switch (reveal_mode_) {
+            case reveal_mode::none: break;
+            case reveal_mode::all_true: w.key("reveal").boolean(true); break;
+            case reveal_mode::all_false: w.key("reveal").boolean(false); break;
+            case reveal_mode::columns:
                 w.key("reveal").begin_array();
                 for (const std::string& c : reveal_columns_) {
                     w.string(c);
@@ -618,7 +618,7 @@ private:
     std::vector<std::string> reveal_columns_;
     std::uint64_t offset_ = 0;
     std::uint64_t limit_ = 0;
-    reveal reveal_kind_ = reveal::none;
+    reveal_mode reveal_mode_ = reveal_mode::none;
     bool reverse_ = false;
     bool masked_as_one_ = false;
     bool has_table_ = false;
