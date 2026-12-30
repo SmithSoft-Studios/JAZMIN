@@ -104,25 +104,35 @@ jobs:
           path: dist
       - name: Unpack the archive
         run: |
-          mkdir -p "$RUNNER_TEMP/archive"
-          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/archive"
-          root=$(find "$RUNNER_TEMP/archive" -maxdepth 1 -mindepth 1 -type d)
+          # $RUNNER_TEMP is a backslash path on Windows, which the shell's tools mangle; use a forward-slash form that
+          # the shell, CMake and the compiler all accept.
+          work="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = Windows ] && work=$(cygpath -m "$RUNNER_TEMP")
+          mkdir -p "$work/jz"
+          tar -xzf dist/*.tar.gz -C "$work/jz"
+          root=$(find "$work/jz" -mindepth 1 -maxdepth 1 -type d)
+          echo "JAZMIN_WORK=$work" >> "$GITHUB_ENV"
           echo "JAZMIN_ARCHIVE=$root" >> "$GITHUB_ENV"
           find "$root" -type f | sort
       - name: Build and run with CMake (shared)
         run: |
-          cmake -S cpp/tests/use -B "$RUNNER_TEMP/build" -DCMAKE_PREFIX_PATH="$JAZMIN_ARCHIVE"
-          cmake --build "$RUNNER_TEMP/build" --config Release
-          exe="$RUNNER_TEMP/build/use"
-          [ -f "$RUNNER_TEMP/build/Release/use.exe" ] && exe="$RUNNER_TEMP/build/Release/use.exe"
-          PATH="$JAZMIN_ARCHIVE/bin:$PATH" LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$exe" | tee out.txt
+          cmake -S cpp/tests/use -B "$JAZMIN_WORK/build" -DCMAKE_PREFIX_PATH="$JAZMIN_ARCHIVE"
+          cmake --build "$JAZMIN_WORK/build" --config Release
+          exe="$JAZMIN_WORK/build/use"
+          if [ "$RUNNER_OS" = Windows ]; then
+            exe="$JAZMIN_WORK/build/Release/use.exe"
+            cp "$JAZMIN_ARCHIVE/bin/"*.dll "$JAZMIN_WORK/build/Release/"   # the DLL beside the program, so it loads
+          fi
+          LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$exe" | tee out.txt
           grep -q '^JAZMIN C library .*interface version 1$' out.txt
       - name: Build and run with CMake (static)
         if: matrix.static == 'yes'
         run: |
-          cmake -S cpp/tests/use -B "$RUNNER_TEMP/build-static" -DCMAKE_PREFIX_PATH="$JAZMIN_ARCHIVE" -DJAZMIN_STATIC=ON
-          cmake --build "$RUNNER_TEMP/build-static" --config Release
-          "$RUNNER_TEMP/build-static/use" | tee out-static.txt
+          cmake -S cpp/tests/use -B "$JAZMIN_WORK/build-static" -DCMAKE_PREFIX_PATH="$JAZMIN_ARCHIVE" -DJAZMIN_STATIC=ON
+          cmake --build "$JAZMIN_WORK/build-static" --config Release
+          exe="$JAZMIN_WORK/build-static/use"
+          [ "$RUNNER_OS" = Windows ] && exe="$JAZMIN_WORK/build-static/Release/use.exe"
+          "$exe" | tee out-static.txt
           grep -q 'interface version 1$' out-static.txt
       - name: Build and run with pkg-config (shared)
         if: matrix.pkgconfig == 'yes'
@@ -130,8 +140,8 @@ jobs:
           export PKG_CONFIG_PATH="$JAZMIN_ARCHIVE/lib/pkgconfig"
           pkg-config --exists jazmin
           echo "version: $(pkg-config --modversion jazmin)"
-          cc cpp/tests/use/use.c $(pkg-config --cflags --libs jazmin) -o "$RUNNER_TEMP/use-pc"
-          LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$RUNNER_TEMP/use-pc" | tee out-pc.txt
+          cc cpp/tests/use/use.c $(pkg-config --cflags --libs jazmin) -o "$JAZMIN_WORK/use-pc"
+          LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$JAZMIN_WORK/use-pc" | tee out-pc.txt
           grep -q 'interface version 1$' out-pc.txt
 
   # The SHA-256 of every archive, gathered in one place. On a tag, after the owner's approval, the archives are
