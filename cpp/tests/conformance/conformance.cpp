@@ -1355,23 +1355,24 @@ double to_float(const json& value) {
 
 // The nanoarrow type of a column (plain types an Arrow library makes; a decimal as text and a json value as JSON text).
 void build_schema(ArrowSchema* schema, const json& column) {
+    // Each node is initialized with ArrowSchemaInitFromType, as nanoarrow's own writer tests build a schema: a child
+    // allocated by ArrowSchemaAllocateChildren is re-initialized here before its type is set.
     const std::string type = column.at("type").get<std::string>();
     if (type == "list") {
-        na_ok(ArrowSchemaSetType(schema, NANOARROW_TYPE_LIST), "set list");
-        if (schema->n_children < 1) {
-            na_ok(ArrowSchemaAllocateChildren(schema, 1), "allocate list child");
-        }
+        na_ok(ArrowSchemaInitFromType(schema, NANOARROW_TYPE_LIST), "init list");  // allocates the one child
         build_schema(schema->children[0], column.at("item"));
         na_ok(ArrowSchemaSetName(schema->children[0], "item"), "name list item");
     } else if (type == "object") {
         const json& fields = column.at("fields");
-        na_ok(ArrowSchemaSetTypeStruct(schema, static_cast<std::int64_t>(fields.size())), "set struct");
+        na_ok(ArrowSchemaInitFromType(schema, NANOARROW_TYPE_STRUCT), "init struct");
+        na_ok(ArrowSchemaAllocateChildren(schema, static_cast<std::int64_t>(fields.size())), "allocate fields");
         for (std::size_t i = 0; i < fields.size(); ++i) {
             build_schema(schema->children[i], fields[i]);
             na_ok(ArrowSchemaSetName(schema->children[i], fields[i].at("name").get<std::string>().c_str()),
                   "name field");
         }
     } else if (type == "datetime") {
+        ArrowSchemaInit(schema);
         na_ok(ArrowSchemaSetTypeDateTime(schema, NANOARROW_TYPE_TIMESTAMP, NANOARROW_TIME_UNIT_MILLI, "UTC"),
               "set timestamp");
     } else {
@@ -1385,7 +1386,7 @@ void build_schema(ArrowSchema* schema, const json& column) {
         } else if (type == "binary") {
             t = NANOARROW_TYPE_BINARY;
         }
-        na_ok(ArrowSchemaSetType(schema, t), "set scalar");
+        na_ok(ArrowSchemaInitFromType(schema, t), "init scalar");
     }
 }
 
@@ -1614,6 +1615,7 @@ std::pair<int, int> write_level(const std::string& level) {
             std::replace(name.begin(), name.end(), '/', '-');
             const fs::path path = folder / (name + ".jzm");
             const std::size_t cut = cuts[n++ % 4];
+            std::fprintf(stderr, "[write] %s (cut=%zu)\n", id.c_str(), cut);  // trace: survives an abort
             const std::string expected_error =
                 test_case.contains("expect") && test_case.at("expect").contains("error")
                     ? test_case.at("expect").at("error").get<std::string>()
@@ -1664,6 +1666,7 @@ std::pair<int, int> write_level(const std::string& level) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // so progress survives an abort in a crashing level
     if (argc < 2) {
         std::fprintf(stderr, "usage: conformance <spec dir> [level ...]\n");
         return 2;
