@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -2314,6 +2315,310 @@ std::pair<int, int> csv_level(const std::string&) {
     return {cases, wrong};
 }
 
+// =============================== rotate and compact (self-checks over copies of the fixtures) ================
+//
+// These mirror conformance.py new_keys (jazmin_rotate_key / jazmin_rotate_owner_key) and compact (jazmin_compact):
+// they run against copies of the fixtures rather than case files, so each is its own "level".
+
+std::uint64_t rows_of(const fs::path& path, const json& open) {
+    std::vector<std::uint8_t> held;
+    jazmin::reader reader = open_fixture(path, open, false, held);
+    return reader.count();
+}
+
+// What a key reads of a file: each table's name, column names and rows as the suite writes them; or, if no key opens
+// it, the kind of the error (a string).
+json seen(const fs::path& path, const json& open) {
+    std::vector<std::uint8_t> held;
+    try {
+        jazmin::reader reader = open_fixture(path, open, false, held);
+        const json file = json::parse(reader.describe_json("file"));
+        json out = json::array();
+        for (const json& t : file.at("tables")) {
+            const json raw_name = t.contains("name") ? t.at("name") : json(nullptr);
+            const std::optional<std::string> qname =
+                raw_name.is_string() && !raw_name.get<std::string>().empty()
+                    ? std::optional<std::string>(raw_name.get<std::string>())
+                    : std::nullopt;
+            json names = json::array();
+            for (const json& c : t.at("columns")) {
+                names.push_back(c.at("name"));
+            }
+            const std::map<std::string, json> columns = columns_by_name(t);
+            jazmin::stream rows = reader.query(query_of(json::object(), qname));
+            out.push_back(json::array({raw_name, names, decode_rows(rows.read_all(), columns)}));
+        }
+        return out;
+    } catch (const jazmin::error& e) {
+        return json(kind_of(e));
+    }
+}
+
+// The id of an access key that opens the file (no unlock token, time not passed); empty if none.
+std::string key_id(const fs::path& path, const std::string& key) {
+    std::vector<std::uint8_t> held;
+    try {
+        jazmin::reader reader = open_fixture(path, json::object({{"key", key}}), false, held);
+        const json access = json::parse(reader.describe_json("access"));
+        return access.is_null() ? std::string() : access.at("keyId").get<std::string>();
+    } catch (const jazmin::error&) {
+        return std::string();
+    }
+}
+
+json grants_of(const fs::path& path, const std::string& owner) {
+    std::vector<std::uint8_t> held;
+    jazmin::reader reader = open_fixture(path, json::object({{"key", owner}}), false, held);
+    return json::parse(reader.describe_json("access")).at("grants");
+}
+
+std::pair<int, int> compact_level(const std::string&) {
+    const json keys = read_json_file(g_spec / "fixtures" / "keys.json");
+    int cases = 0;
+    int wrong = 0;
+    const fs::path folder = fs::temp_directory_path() / "jazmin-cpp-compact";
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+
+    // A plain file: no key, no options. The size is read while the lock is held.
+    ++cases;
+    const fs::path plain = folder / "plain.jzm";
+    fs::copy_file(g_spec / "fixtures" / "js-plain.jzm", plain, fs::copy_options::overwrite_existing);
+    const std::uintmax_t before = fs::file_size(plain);
+    const json done = json::parse(jazmin::compact(plain.string().c_str()));
+    if (done.at("tables").size() != 1 || !done.at("tables")[0].at("table").get<std::string>().empty() ||
+        done.at("tables")[0].at("rowCount").get<std::uint64_t>() != 500) {
+        std::fprintf(stderr, "compact: a plain file's tables were %s, not one table of 500 rows\n",
+                     done.at("tables").dump().c_str());
+        ++wrong;
+    }
+    if (done.at("bytesBefore").get<std::uintmax_t>() != before ||
+        done.at("bytesAfter").get<std::uintmax_t>() != fs::file_size(plain)) {
+        std::fprintf(stderr, "compact: the sizes are not the file's size before and after\n");
+        ++wrong;
+    }
+    if (rows_of(plain, json::object()) != 500) {
+        std::fprintf(stderr, "compact: a plain file did not read 500 rows afterwards\n");
+        ++wrong;
+    }
+
+    // A password file, with a write option: opened by its password and read back by it.
+    ++cases;
+    const fs::path secret = folder / "pw.jzm";
+    fs::copy_file(g_spec / "fixtures" / "js-password.jzm", secret, fs::copy_options::overwrite_existing);
+    const std::string password = keys.at("password").get<std::string>();
+    const json done2 =
+        json::parse(jazmin::compact(secret.string().c_str(), nullptr, password.c_str(), "{\"compactIndexes\": true}"));
+    if (done2.at("tables")[0].at("rowCount").get<std::uint64_t>() != 500 ||
+        done2.at("bytesAfter").get<std::uintmax_t>() == 0) {
+        std::fprintf(stderr, "compact: a password file gave %s / %s\n", done2.at("tables").dump().c_str(),
+                     done2.at("bytesAfter").dump().c_str());
+        ++wrong;
+    }
+    if (rows_of(secret, json::object({{"password", password}})) != 500) {
+        std::fprintf(stderr, "compact: a password file did not read 500 rows afterwards\n");
+        ++wrong;
+    }
+
+    // An option that an update takes but a compaction does not is refused before the lock.
+    ++cases;
+    try {
+        jazmin::compact(plain.string().c_str(), nullptr, nullptr, "{\"removeTables\": [\"x\"]}");
+        std::fprintf(stderr, "compact: a row/share option was not refused\n");
+        ++wrong;
+    } catch (const jazmin::error&) {
+    }
+
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
+std::pair<int, int> rotate_level(const std::string&) {
+    const json keys = read_json_file(g_spec / "fixtures" / "keys.json");
+    const std::vector<std::string> people = {keys.at("bob").get<std::string>(), keys.at("sally").get<std::string>(),
+                                             keys.at("carol").get<std::string>(), keys.at("erin").get<std::string>()};
+    const std::string new_key = jazmin::generate("key");
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr)) * 1000;
+    int rekeyed = 0, owners = 0, followed = 0, wrong = 0;
+
+    const fs::path folder = fs::temp_directory_path() / "jazmin-cpp-keys";
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+
+    std::vector<fs::path> fixtures;
+    for (const auto& dirent : fs::directory_iterator(g_spec / "fixtures")) {
+        if (dirent.path().extension() == ".jzm") {
+            fixtures.push_back(dirent.path());
+        }
+    }
+    std::sort(fixtures.begin(), fixtures.end());
+
+    for (const fs::path& fixture : fixtures) {
+        const std::string name = fixture.filename().string();
+        const fs::path path = folder / fixture.filename();
+        fs::copy_file(fixture, path, fs::copy_options::overwrite_existing);
+        json before = seen(path, json::object({{"key", keys.at("key")}}));
+        json opened_with = json::object({{"key", keys.at("key")}});
+        if (before == json("key")) {
+            before = seen(path, json::object({{"password", keys.at("password")}}));
+            opened_with = json::object({{"password", keys.at("password")}});
+        }
+        if (before.is_string()) {
+            continue;  // no key opens it (a file with none, or one made to be refused)
+        }
+        bool shared = false;
+        {
+            std::vector<std::uint8_t> held;
+            jazmin::reader reader = open_fixture(path, opened_with, false, held);
+            shared = !json::parse(reader.describe_json("access")).is_null();
+        }
+        if (!shared) {
+            // Another key, then a password, then what opened it at first: the rows are those there were each time.
+            const std::vector<json> turns = {json::object({{"key", new_key}}),
+                                             json::object({{"password", "battery staple"}}), opened_with};
+            for (const json& opens : turns) {
+                const char* okey =
+                    opens.contains("key") ? opens.at("key").get_ref<const std::string&>().c_str() : nullptr;
+                const char* opw =
+                    opens.contains("password") ? opens.at("password").get_ref<const std::string&>().c_str() : nullptr;
+                const char* wkey =
+                    opened_with.contains("key") ? opened_with.at("key").get_ref<const std::string&>().c_str() : nullptr;
+                const char* wpw = opened_with.contains("password")
+                                      ? opened_with.at("password").get_ref<const std::string&>().c_str()
+                                      : nullptr;
+                const char* rounds = opens.contains("password") ? "{\"kdfIterations\": 1000}" : nullptr;
+                const json done = json::parse(jazmin::rotate_key(path.string().c_str(), wkey, wpw, okey, opw, rounds));
+                if (!same(json::object({{"bytes", fs::file_size(path)}}), done)) {
+                    std::fprintf(stderr, "new key [%s]: the answer is %s\n", name.c_str(), done.dump().c_str());
+                    ++wrong;
+                }
+                if (!same(before, seen(path, opens))) {
+                    std::fprintf(stderr, "new key [%s]: the rows are not those there were, with a new key/password\n",
+                                 name.c_str());
+                    ++wrong;
+                }
+                if (seen(path, opened_with) != json("key")) {
+                    std::fprintf(stderr, "new key [%s]: what opened the file before still opens it\n", name.c_str());
+                    ++wrong;
+                }
+                opened_with = opens;
+            }
+            ++rekeyed;
+            continue;
+        }
+        // A shared file: a new owner key, and the access keys and tokens that go with it.
+        const json grants = grants_of(path, keys.at("key").get<std::string>());
+        json lasting = json::array();
+        for (const json& g : grants) {
+            if (!g.contains("expires") || parse_moment(g.at("expires").get<std::string>()) > now) {
+                lasting.push_back(g);
+            }
+        }
+        // What each person's key read, under its key id.
+        std::map<std::string, std::pair<std::string, json>> read_by;
+        for (const std::string& key : people) {
+            const std::string kid = key_id(path, key);
+            if (!kid.empty()) {
+                read_by[kid] = {key, seen(path, json::object({{"key", key}}))};
+            }
+        }
+        jazmin::secrets made;
+        const std::string raw = jazmin::rotate_owner_key(path.string().c_str(),
+                                                         keys.at("key").get<std::string>().c_str(), nullptr, made);
+        for (const char* mark : {"jzk1-", "jza1-", "jzu1-"}) {
+            if (raw.find(mark) != std::string::npos) {
+                std::fprintf(stderr, "new owner key [%s]: a key or a token is in the answer\n", name.c_str());
+                ++wrong;
+                break;
+            }
+        }
+        const json answer = json::parse(raw);
+        const std::string owner = made.get(answer.at("ownerKey").get<std::string>().c_str()).str();
+        json previous = json::array();
+        json lasting_ids = json::array();
+        for (const json& k : answer.at("accessKeys")) {
+            previous.push_back(k.at("previous"));
+        }
+        for (const json& g : lasting) {
+            lasting_ids.push_back(g.at("keyId"));
+        }
+        if (previous != lasting_ids) {
+            std::fprintf(stderr, "new owner key [%s]: the keys are not those of the grants whose time has not passed\n",
+                         name.c_str());
+            ++wrong;
+            continue;
+        }
+        if (!same(before, seen(path, json::object({{"key", owner}}))) ||
+            seen(path, json::object({{"key", keys.at("key")}})) != json("key")) {
+            std::fprintf(stderr, "new owner key [%s]: the new owner key does not read what the old did, or the old opens it\n",
+                         name.c_str());
+            ++wrong;
+        }
+        // The owner's list: each grant as it was, under its new key's id.
+        std::map<std::string, std::string> ids;
+        for (const json& k : answer.at("accessKeys")) {
+            ids[k.at("previous").get<std::string>()] = k.at("keyId").get<std::string>();
+        }
+        json remapped = json::array();
+        for (const json& g : lasting) {
+            json copy = g;
+            copy["keyId"] = ids.at(g.at("keyId").get<std::string>());
+            remapped.push_back(copy);
+        }
+        if (!same(remapped, grants_of(path, owner))) {
+            std::fprintf(stderr, "new owner key [%s]: a grant is not as it was\n", name.c_str());
+            ++wrong;
+        }
+        for (const json& fresh : answer.at("accessKeys")) {
+            const std::string prev = fresh.at("previous").get<std::string>();
+            const json& grant = *std::find_if(lasting.begin(), lasting.end(), [&](const json& g) {
+                return g.at("keyId").get<std::string>() == prev;
+            });
+            const bool meta_ok = fresh.value("label", json()) == grant.value("label", json()) &&
+                                 fresh.at("mode") == grant.at("mode") &&
+                                 fresh.value("expires", json()) == grant.value("expires", json());
+            if (!meta_ok) {
+                std::fprintf(stderr, "new owner key [%s]: a key's label, kind or time is not its grant's\n",
+                             name.c_str());
+                ++wrong;
+            }
+            if (fresh.contains("unlockToken") != (fresh.at("mode").get<std::string>() == "online")) {
+                std::fprintf(stderr, "new owner key [%s]: an online key has no new token, or another key has one\n",
+                             name.c_str());
+                ++wrong;
+            }
+            if (read_by.find(prev) == read_by.end()) {
+                continue;  // an online key, or one of no person of keys.json
+            }
+            const std::string old = read_by.at(prev).first;
+            const json& read = read_by.at(prev).second;
+            const std::string key = made.get(fresh.at("key").get<std::string>().c_str()).str();
+            if (!same(read, seen(path, json::object({{"key", key}}))) ||
+                same(read, seen(path, json::object({{"key", old}})))) {
+                std::fprintf(stderr, "new owner key [%s]: a new access key does not read what the old did, or the old does\n",
+                             name.c_str());
+                ++wrong;
+            }
+            ++followed;
+        }
+        ++owners;
+    }
+    for (const auto& dirent : fs::directory_iterator(folder)) {
+        if (dirent.path().extension() != ".jzm") {
+            std::fprintf(stderr, "new keys: left beside the files: %s\n", dirent.path().filename().string().c_str());
+            ++wrong;
+        }
+    }
+    std::fprintf(stdout, "  rotate: %d files rekeyed, %d shared files given a new owner key, %d grants followed\n",
+                 rekeyed, owners, followed);
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {rekeyed + owners, wrong};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2335,10 +2640,12 @@ int main(int argc, char** argv) {
 
     int failures = 0;
     for (const std::string& level : levels) {
-        if (level == "write" || level == "sequences" || level == "csv") {
+        if (level == "write" || level == "sequences" || level == "csv" || level == "compact" || level == "rotate") {
             const std::pair<int, int> result = level == "write"       ? write_level(level)
                                                 : level == "sequences" ? sequences_level(level)
-                                                                       : csv_level(level);
+                                                : level == "csv"       ? csv_level(level)
+                                                : level == "compact"   ? compact_level(level)
+                                                                       : rotate_level(level);
             std::fprintf(stdout, "level %s: %d of %d cases pass\n", level.c_str(), result.first - result.second,
                          result.first);
             failures += result.second;
