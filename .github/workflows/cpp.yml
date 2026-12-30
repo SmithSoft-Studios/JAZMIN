@@ -126,3 +126,37 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1
+
+  # The reading surface on Windows with MSVC (/W4 /WX /permissive-), C++17 and C++20. The C library is a DLL with an
+  # import library; the DLL is copied beside the test executables so they load it. Conformance (which fetches nanoarrow)
+  # is left to Linux and macOS for now.
+  reading-windows:
+    name: Reading (windows, MSVC, C++${{ matrix.std }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        std: ['17', '20']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DJAZMIN_CONFORMANCE=OFF
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/jazmin_c.dll.lib
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Copy the C DLL beside the tests
+        shell: bash
+        run: cp rust/target/release/jazmin_c.dll build/Release/
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
