@@ -22,6 +22,8 @@ rust/jazmin/       Rust core for more languages: reads files, with or without a 
 rust/jazmin-c/     The C interface on the Rust core: include/jazmin.h (see its README)
 python/            Python package: the Rust core behind `import jazmin` (see its README)
 java/              Java library: calls the C interface through java.lang.foreign (see its README)
+go/                Go module: calls the C interface through purego, no cgo (see its README)
+cpp/               C++ header-only layer over the C interface, and the C library's archives (see docs/design/cpp.md)
 ```
 
 ## Everyday commands
@@ -387,6 +389,25 @@ version until **Publish** is clicked.
 4. At central.sonatype.com, **Publishing**, **Deployments**: look at what was sent, then **Publish** (or **Drop**, and
    nothing is public).
 5. On `main`: set the next version with `-SNAPSHOT`.
+
+### Releasing the C library (and the C++ header)
+
+The C library (`rust/jazmin-c`) is given out as a per-system archive — the header, the shared and static libraries, a
+CMake package (`find_package(jazmin)`) and pkg-config — for Linux (x86-64, arm64), macOS (arm64, x86-64) and Windows
+(x86-64). The archives are built by `.github/workflows/c-package.yml`, which also builds and runs a program from each
+archive alone, with CMake and with pkg-config. It has its own version line from `0.1.0`, in `rust/jazmin-c/Cargo.toml`
+(`docs/design/cpp.md`, decision 1: the C++ header `jazmin.hpp`, once written, travels in the same archive on the same
+tag). The library given out carries no function for the test certificates; the workflow checks this.
+
+A release:
+
+1. On `main`: set the version in `rust/jazmin-c/Cargo.toml`, move the C and C++ entries of `CHANGELOG.md` under that
+   version, and merge.
+2. Tag and push: `git tag c-v0.1.0 && git push origin c-v0.1.0` (one tag at a time; `release.yml` starts on `v*`, so a
+   `c-v*` tag does not start it).
+3. Approve the run when it asks (the `release` environment, which the owner sets up once with the required reviewers).
+   When it is green, the archives that were tested are attached to the release, each with its SHA-256 in
+   `SHA256SUMS.txt`; nothing is built again.
 
 ## Release checklist
 

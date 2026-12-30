@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: jazmin
+Description: The JAZMIN C library: read and write .jzm files (a compact, indexed, optionally encrypted table format).
+URL: https://github.com/SmithSoft-Studios/JAZMIN
+Version: @JAZMIN_VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -ljazmin_c
+Libs.private: @JAZMIN_LIBS_PRIVATE@

@@ -268,6 +268,10 @@ Each step has its own issue and pull requests, and its own go-ahead.
 Step 1 is useful by itself, even if no new language follows: it removes the expectations that are written twice,
 and it tests the spec.
 
+The further languages this step opened up are phase 3 of [the roadmap](../ROADMAP.md): Go (merged, `go.md`), C++
+(`cpp.md`, in progress — step 1 gives the C library out as a per-system archive) and Swift next. Each is design-first
+and binds the same C header.
+
 ## What it costs
 
 - **A third implementation to keep in step.** A format addition is then built three times, or the core trails. It

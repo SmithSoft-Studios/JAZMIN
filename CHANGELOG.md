@@ -7,6 +7,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **C and C++: the C library given out as a per-system archive (`#572`, step 1, work in progress).** The JAZMIN C
+  library (`rust/jazmin-c`) is now packaged for release on its own — the first time the C interface is given out
+  (`docs/design/c-header.md`, decision 5). A workflow (`.github/workflows/c-package.yml`) builds the library, shared and
+  static — the one given out, without the function for the test certificates — for Linux (x86-64, arm64, glibc 2.28),
+  macOS (arm64, x86-64) and Windows (x86-64), and packs a per-system archive with the header, the libraries, a CMake
+  package (`find_package(jazmin)` → `jazmin::c`) and pkg-config; the system libraries a static link needs are taken from
+  `rustc --print native-static-libs`, never guessed. It then builds and runs a program from each archive alone, with
+  CMake (shared and static) and, on Linux and macOS, pkg-config — nothing installed but a C toolchain and CMake. The
+  SHA-256 of each archive is printed, and a release (a `c-v*` tag, after the owner's approval) attaches them. This is
+  the groundwork for the C++ header `jazmin.hpp` (`docs/design/cpp.md`), which will travel in the same archive. **New
+  release machinery over the existing C interface — no format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

@@ -1,0 +1,203 @@
+name: C package
+
+# Builds the JAZMIN C library (rust/jazmin-c) for five systems and packs the archive a C or C++ program uses — the
+# header, the shared and static libraries, the CMake package and pkg-config — then builds and runs a program from each
+# archive alone, with nothing installed but a C toolchain and CMake (docs/design/cpp.md, step 1):
+#   Linux    x86-64 and arm64, for glibc 2.28 or later
+#   macOS    arm64 and x86-64
+#   Windows  x86-64
+# The library in each archive is the one given out: built without the function for the test certificates.
+#
+# This is the C library's first release on its own, and the first time the C interface is given out (c-header.md,
+# decision 5). Publishing is a release and is the owner's: only a tag, after the owner's approval in the `release`
+# environment, attaches the archives; nothing is sent otherwise. This workflow stops at building the archives, printing
+# the SHA-256 of each, and proving a program builds from one.
+#
+# The C interface's own tests run in ci.yml; this workflow is about giving the library out.
+on:
+  push:
+    branches: [main]
+    tags: ['c-v*']
+    paths:
+      - rust/**
+      - cpp/**
+      - .github/workflows/c-package.yml
+      - .github/scripts/c-archive.sh
+  pull_request:
+    paths:
+      - rust/jazmin-c/**
+      - rust/Cargo.lock
+      - rust/rust-toolchain.toml
+      - cpp/**
+      - .github/workflows/c-package.yml
+      - .github/scripts/c-archive.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive-linux:
+    name: Archive (linux-${{ matrix.cpu }})
+    runs-on: ${{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and pack in the image with glibc 2.28
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io "quay.io/pypa/manylinux_2_28_${{ matrix.cpu == 'arm64' && 'aarch64' || 'x86_64' }}" \
+            sh .github/scripts/c-archive.sh "linux-${{ matrix.cpu }}" cpp/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jazmin-c-linux-${{ matrix.cpu }}
+          path: cpp/dist/*.tar.gz
+          if-no-files-found: error
+
+  archive-desktop:
+    name: Archive (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos-arm64, os: macos-latest }
+          - { system: macos-x64, os: macos-15-intel }
+          - { system: windows-x64, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and pack
+        run: sh .github/scripts/c-archive.sh "${{ matrix.system }}" cpp/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jazmin-c-${{ matrix.system }}
+          path: cpp/dist/*.tar.gz
+          if-no-files-found: error
+
+  # A program built from the archive alone, with CMake (find_package) and, where it is usual, pkg-config. Nothing but a
+  # C toolchain and CMake; no Rust, no cargo.
+  use:
+    name: Use the archive (${{ matrix.system }})
+    needs: [archive-linux, archive-desktop]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-latest, artifact: jazmin-c-linux-x64, static: 'yes', pkgconfig: 'yes' }
+          - { system: linux-arm64, os: ubuntu-24.04-arm, artifact: jazmin-c-linux-arm64, static: 'no', pkgconfig: 'yes' }
+          - { system: macos-arm64, os: macos-latest, artifact: jazmin-c-macos-arm64, static: 'yes', pkgconfig: 'yes' }
+          - { system: macos-x64, os: macos-15-intel, artifact: jazmin-c-macos-x64, static: 'no', pkgconfig: 'yes' }
+          - { system: windows-x64, os: windows-latest, artifact: jazmin-c-windows-x64, static: 'no', pkgconfig: 'no' }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Unpack the archive
+        run: |
+          # $RUNNER_TEMP is a backslash path on Windows, which the shell's tools mangle; use a forward-slash form that
+          # the shell, CMake and the compiler all accept.
+          work="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = Windows ] && work=$(cygpath -m "$RUNNER_TEMP")
+          mkdir -p "$work/jz"
+          tar -xzf dist/*.tar.gz -C "$work/jz"
+          root=$(find "$work/jz" -mindepth 1 -maxdepth 1 -type d)
+          echo "JAZMIN_WORK=$work" >> "$GITHUB_ENV"
+          echo "JAZMIN_ARCHIVE=$root" >> "$GITHUB_ENV"
+          find "$root" -type f | sort
+      - name: Build and run with CMake (shared)
+        run: |
+          cmake -S cpp/tests/use -B "$JAZMIN_WORK/build" -DCMAKE_PREFIX_PATH="$JAZMIN_ARCHIVE"
+          cmake --build "$JAZMIN_WORK/build" --config Release
+          exe="$JAZMIN_WORK/build/use"
+          if [ "$RUNNER_OS" = Windows ]; then
+            exe="$JAZMIN_WORK/build/Release/use.exe"
+            cp "$JAZMIN_ARCHIVE/bin/"*.dll "$JAZMIN_WORK/build/Release/"   # the DLL beside the program, so it loads
+          fi
+          LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$exe" | tee out.txt
+          grep -q '^JAZMIN C library .*interface version 1$' out.txt
+      - name: Build and run with CMake (static)
+        if: matrix.static == 'yes'
+        run: |
+          cmake -S cpp/tests/use -B "$JAZMIN_WORK/build-static" -DCMAKE_PREFIX_PATH="$JAZMIN_ARCHIVE" -DJAZMIN_STATIC=ON
+          cmake --build "$JAZMIN_WORK/build-static" --config Release
+          exe="$JAZMIN_WORK/build-static/use"
+          [ "$RUNNER_OS" = Windows ] && exe="$JAZMIN_WORK/build-static/Release/use.exe"
+          "$exe" | tee out-static.txt
+          grep -q 'interface version 1$' out-static.txt
+      - name: Build and run with pkg-config (shared)
+        if: matrix.pkgconfig == 'yes'
+        run: |
+          export PKG_CONFIG_PATH="$JAZMIN_ARCHIVE/lib/pkgconfig"
+          pkg-config --exists jazmin
+          echo "version: $(pkg-config --modversion jazmin)"
+          cc cpp/tests/use/use.c $(pkg-config --cflags --libs jazmin) -o "$JAZMIN_WORK/use-pc"
+          LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$JAZMIN_WORK/use-pc" | tee out-pc.txt
+          grep -q 'interface version 1$' out-pc.txt
+
+  # The SHA-256 of every archive, gathered in one place. It is printed on every run; a release attaches it (below).
+  checksums:
+    name: Checksums
+    needs: use
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: jazmin-c-*
+          path: archives
+          merge-multiple: true
+      - name: SHA-256 of each archive
+        run: |
+          cd archives
+          ls -l
+          sha256sum *.tar.gz | tee "$GITHUB_STEP_SUMMARY"
+
+  # A release: a tag of the C library's version line (git tag c-v0.1.0 && git push origin c-v0.1.0; see
+  # docs/CONTRIBUTING.md, "Releasing the C library"). Nothing is attached unless a tag started the run, the tag matches
+  # the version in rust/jazmin-c/Cargo.toml, and every build and every use of an archive passed. The `release`
+  # environment waits for the owner's approval. The archives attached are the ones that were tested, with the SHA-256
+  # of each; nothing is built again. (release.yml starts on v*, so a c-v* tag does not start it.)
+  publish:
+    name: Attach the archives to the release
+    needs: [use, checksums]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: jazmin-c-*
+          path: archives
+          merge-multiple: true
+      - name: The tag matches the C library's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/jazmin-c/Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "c-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME and rust/jazmin-c/Cargo.toml $version must match (expected c-v$version)"
+            exit 1
+          fi
+      - name: Attach the archives, with the SHA-256 of each
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd archives
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              --notes "The JAZMIN C library $GITHUB_REF_NAME, one archive per system. The SHA-256 of each is in SHA256SUMS.txt."
+          fi
+          gh release upload "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
