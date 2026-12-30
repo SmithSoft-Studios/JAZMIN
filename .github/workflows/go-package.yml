@@ -1,0 +1,146 @@
+name: Go package
+
+# Builds the Go module (go/) with the C library (rust/jazmin-c) embedded for five systems, and then runs both of its
+# examples on each of them with nothing installed but Go: no JAZMIN_LIBRARY, no Rust, no C compiler
+# (docs/design/go.md, step 3):
+#   Linux    x86-64 and arm64, for glibc 2.28 or later
+#   macOS    arm64 and x86-64
+#   Windows  x86-64
+# The C library embedded is the one that is given out: built without the function for the test certificates.
+#
+# Publishing the module is a release and is the owner's: pushing a version tag so the module proxy and pkg.go.dev pick
+# it up, with the natives built into the tagged tree, and the go-import meta tag served on the vanity path
+# (docs/design/go.md, decisions 5 and 6). This workflow stops at building the module and proving it works; it sends
+# nothing and keeps no artifact that is given out.
+#
+# The tests of the Go library itself run in ci.yml, against a C library built on the spot and named with
+# JAZMIN_LIBRARY.
+on:
+  push:
+    branches: [main]
+    paths:
+      - go/**
+      - rust/**
+      - .github/workflows/go-package.yml
+      - .github/scripts/go-native-linux.sh
+  pull_request:
+    paths:
+      - go/**
+      - rust/jazmin-c/**
+      - rust/Cargo.lock
+      - rust/rust-toolchain.toml
+      - .github/workflows/go-package.yml
+      - .github/scripts/go-native-linux.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux:
+    name: C library (linux-${{ matrix.cpu }})
+    runs-on: ${{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it in the image with glibc 2.28
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io "quay.io/pypa/manylinux_2_28_${{ matrix.cpu == 'arm64' && 'aarch64' || 'x86_64' }}" \
+            sh .github/scripts/go-native-linux.sh "linux-${{ matrix.cpu }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-native-linux-${{ matrix.cpu }}
+          path: go/natives
+          if-no-files-found: error
+
+  native-desktop:
+    name: C library (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos-arm64, os: macos-latest, file: libjazmin_c.dylib }
+          - { system: macos-x64, os: macos-15-intel, file: libjazmin_c.dylib }
+          - { system: windows-x64, os: windows-latest, file: jazmin_c.dll }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it
+        working-directory: rust
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked --package jazmin-c
+          if grep -a -q jazmin_test_verify_publisher "target/release/${{ matrix.file }}"; then
+            echo "The library has the function for the test certificates" >&2
+            exit 1
+          fi
+          mkdir -p "../go/natives/${{ matrix.system }}"
+          cp "target/release/${{ matrix.file }}" "../go/natives/${{ matrix.system }}/"
+          ls -l "../go/natives/${{ matrix.system }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-native-${{ matrix.system }}
+          path: go/natives
+          if-no-files-found: error
+
+  # The module and Go, and nothing else: no Rust, no C library named, no JAZMIN_LIBRARY. Both examples run against the
+  # library the module embeds for the system, which it copies out and loads on first use.
+  use:
+    name: Use the module (${{ matrix.system }}, Go ${{ matrix.go }})
+    needs: [native-linux, native-desktop]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-latest, go: '1.27', artifact: go-native-linux-x64 }
+          - { system: linux-x64, os: ubuntu-latest, go: '1.26', artifact: go-native-linux-x64 }
+          - { system: linux-arm64, os: ubuntu-24.04-arm, go: '1.27', artifact: go-native-linux-arm64 }
+          - { system: macos-arm64, os: macos-latest, go: '1.27', artifact: go-native-macos-arm64 }
+          - { system: macos-x64, os: macos-15-intel, go: '1.27', artifact: go-native-macos-x64 }
+          - { system: windows-x64, os: windows-latest, go: '1.27', artifact: go-native-windows-x64 }
+          - { system: windows-x64, os: windows-latest, go: '1.26', artifact: go-native-windows-x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+      - name: Embed the library for this system
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: go/natives
+      - name: What is embedded
+        working-directory: go
+        run: |
+          ls -lR natives
+          lib=$(find natives -type f \( -name 'jazmin_c.dll' -o -name 'libjazmin_c.so' -o -name 'libjazmin_c.dylib' \))
+          # Exactly one library, for this system, and it is the given-out one: no function for the test certificates,
+          # the real verify function present, and not a stub.
+          test "$(printf '%s\n' "$lib" | grep -c .)" -eq 1
+          test "$(wc -c < "$lib")" -gt 1000000
+          test "$(grep -a -c jazmin_test_verify_publisher "$lib")" -eq 0
+          test "$(grep -a -c jazmin_verify_publisher "$lib")" -ge 1
+      - name: Both examples, with the module alone (no JAZMIN_LIBRARY)
+        run: |
+          (cd go/examples/reading && go run . ../../../spec/fixtures/js-plain.jzm) | tee "$RUNNER_TEMP/reading.txt"
+          grep -q '^500 rows in the first table' "$RUNNER_TEMP/reading.txt"
+          (cd go/examples/writing && go run . "$RUNNER_TEMP/people.jzm") | tee "$RUNNER_TEMP/writing.txt"
+          grep -q 'inserted 3' "$RUNNER_TEMP/writing.txt"
+      # Linux and macOS: the copy of the C library is gone as soon as it is loaded. Windows keeps a loaded library's
+      # file; a later program removes it once it is ten minutes old.
+      - name: No copy of the C library is left behind
+        if: runner.os != 'Windows'
+        run: test -z "$(ls "${TMPDIR:-/tmp}" 2>/dev/null | grep jazmin-native || true)"

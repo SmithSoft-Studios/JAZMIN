@@ -17,7 +17,8 @@ shared conformance suite. **Go** reads and writes JAZMIN files: its quickstarts 
 the rows below — reading (open, describe, count, filters, exports, Arrow streams, stored files, masked columns, locks,
 publisher signatures) and writing (create, append, update, CSV/JSON/XML import, change files, compaction, key
 rotation) — is proved by the Go conformance runner passing every reading and writing level, rather than numbered here
-while the binding is in progress (the last step left is packaging the C library per system). See
+while the binding is in progress. A released build embeds the C library for each system and loads it with nothing to
+install; from a checkout of the repository, name a C library built from `rust/jazmin-c` with `JAZMIN_LIBRARY`. See
 [USER-GUIDE §30](USER-GUIDE.md#30-go-reading) and [§31](USER-GUIDE.md#31-go-writing).
 
 A feature added later gets a row here, a quickstart section in both languages, and a demo when people see it in a

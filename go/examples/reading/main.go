@@ -1,9 +1,11 @@
 // Command reading is a quickstart for the JAZMIN Go binding: it opens a .jzm file and shows what the file says of
 // itself, how many rows a table has, and the first few rows.
 //
-// Run it with the C library on the path given by JAZMIN_LIBRARY (rust/jazmin-c), the file to read, and an optional
-// key or password:
+// A released build of the binding embeds the C library and loads it on its own, so run it with just the file to read
+// and an optional key or password. From a checkout of the repository (no library embedded), name the C library you
+// built from rust/jazmin-c with JAZMIN_LIBRARY:
 //
+//	go run . ../../../spec/fixtures/js-plain.jzm
 //	JAZMIN_LIBRARY=/path/to/libjazmin_c.so go run . ../../../spec/fixtures/js-plain.jzm
 //	JAZMIN_LIBRARY=/path/to/libjazmin_c.so go run . secret.jzm --key jzk1-...
 //
