@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -1223,7 +1224,7 @@ bool same(const json& expected, const json& actual) {
 }
 
 // Why a case fails for one file, or empty when it passes.
-std::string failure(const json& test_case, const std::string& file, bool from_memory) {
+std::string failure(const json& test_case, const fs::path& path, bool from_memory) {
     const json expected = resolve(test_case.at("expect"));
     const bool error_if_any = expected.contains("errorIfAny");
     std::string kind;
@@ -1234,7 +1235,7 @@ std::string failure(const json& test_case, const std::string& file, bool from_me
     }
     json actual;
     try {
-        actual = perform(test_case, g_spec / "fixtures" / file, from_memory);
+        actual = perform(test_case, path, from_memory);
     } catch (const jazmin::error& e) {
         const std::string got = kind_of(e);
         if (got == kind) {
@@ -1273,6 +1274,393 @@ std::vector<fs::path> case_files(const std::string& level) {
     return files;
 }
 
+// =============================== Writing (the write and sequences levels) ===============================
+//
+// The runner writes a case's rows through jazmin.hpp's writer as an Arrow IPC stream, which it builds here with
+// nanoarrow — the encoding side of the decoder the reading levels use. It mirrors rust/jazmin-c/tests/conformance.py:
+// arrow_type / arrow_value / arrow_stream (the value forms are the suite's "Values", spec/conformance/README.md).
+
+void na_ok(int code, const char* what) {
+    if (code != NANOARROW_OK) {
+        throw runner_error(std::string("nanoarrow: ") + what + " failed (" + std::to_string(code) + ")");
+    }
+}
+void na_ok(int code, ArrowError* error, const char* what) {
+    if (code != NANOARROW_OK) {
+        throw runner_error(std::string("nanoarrow: ") + what + ": " + error->message);
+    }
+}
+
+std::vector<std::uint8_t> base64_decode(const std::string& text) {
+    auto sextet = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::vector<std::uint8_t> out;
+    int buffer = 0;
+    int bits = 0;
+    for (char c : text) {
+        if (c == '=') {
+            break;
+        }
+        const int value = sextet(c);
+        if (value < 0) {
+            continue;  // skip whitespace and the like
+        }
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+// A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size.
+std::vector<std::uint8_t> stored_bytes(const json& content) {
+    if (content.contains("text")) {
+        const std::string text = content.at("text").get<std::string>();
+        return std::vector<std::uint8_t>(text.begin(), text.end());
+    }
+    if (content.contains("base64")) {
+        return base64_decode(content.at("base64").get<std::string>());
+    }
+    const std::vector<std::uint8_t> unit = base64_decode(content.at("repeat").get<std::string>());
+    const std::size_t size = content.at("size").get<std::size_t>();
+    std::vector<std::uint8_t> out(size);
+    for (std::size_t i = 0; i < size && !unit.empty(); ++i) {
+        out[i] = unit[i % unit.size()];
+    }
+    return out;
+}
+
+std::int64_t to_int(const json& value) {
+    return value.is_string() ? std::stoll(value.get<std::string>()) : value.get<std::int64_t>();
+}
+double to_float(const json& value) {
+    if (value.is_string()) {
+        const std::string s = value.get<std::string>();
+        if (s == "Infinity") return std::numeric_limits<double>::infinity();
+        if (s == "-Infinity") return -std::numeric_limits<double>::infinity();
+        if (s == "NaN") return std::numeric_limits<double>::quiet_NaN();
+        return std::stod(s);
+    }
+    return value.get<double>();
+}
+
+// The nanoarrow type of a column (plain types an Arrow library makes; a decimal as text and a json value as JSON text).
+void build_schema(ArrowSchema* schema, const json& column) {
+    const std::string type = column.at("type").get<std::string>();
+    if (type == "list") {
+        na_ok(ArrowSchemaSetType(schema, NANOARROW_TYPE_LIST), "set list");
+        if (schema->n_children < 1) {
+            na_ok(ArrowSchemaAllocateChildren(schema, 1), "allocate list child");
+        }
+        build_schema(schema->children[0], column.at("item"));
+        na_ok(ArrowSchemaSetName(schema->children[0], "item"), "name list item");
+    } else if (type == "object") {
+        const json& fields = column.at("fields");
+        na_ok(ArrowSchemaSetTypeStruct(schema, static_cast<std::int64_t>(fields.size())), "set struct");
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            build_schema(schema->children[i], fields[i]);
+            na_ok(ArrowSchemaSetName(schema->children[i], fields[i].at("name").get<std::string>().c_str()),
+                  "name field");
+        }
+    } else if (type == "datetime") {
+        na_ok(ArrowSchemaSetTypeDateTime(schema, NANOARROW_TYPE_TIMESTAMP, NANOARROW_TIME_UNIT_MILLI, "UTC"),
+              "set timestamp");
+    } else {
+        ArrowType t = NANOARROW_TYPE_STRING;  // string, and a decimal or json value as text
+        if (type == "bool") {
+            t = NANOARROW_TYPE_BOOL;
+        } else if (type == "int") {
+            t = NANOARROW_TYPE_INT64;
+        } else if (type == "float") {
+            t = NANOARROW_TYPE_DOUBLE;
+        } else if (type == "binary") {
+            t = NANOARROW_TYPE_BINARY;
+        }
+        na_ok(ArrowSchemaSetType(schema, t), "set scalar");
+    }
+}
+
+// Appends one value (the suite's "Values" form) to the array built for a column, recursing for lists and objects.
+void append_value(ArrowArray* array, const json& column, const json& value) {
+    if (value.is_null()) {
+        na_ok(ArrowArrayAppendNull(array, 1), "append null");
+        return;
+    }
+    const std::string type = column.at("type").get<std::string>();
+    if (type == "int") {
+        na_ok(ArrowArrayAppendInt(array, to_int(value)), "append int");
+    } else if (type == "bool") {
+        na_ok(ArrowArrayAppendInt(array, value.get<bool>() ? 1 : 0), "append bool");
+    } else if (type == "float") {
+        na_ok(ArrowArrayAppendDouble(array, to_float(value)), "append float");
+    } else if (type == "datetime") {
+        na_ok(ArrowArrayAppendInt(array, parse_moment(value.get<std::string>())), "append datetime");
+    } else if (type == "binary") {
+        const std::vector<std::uint8_t> bytes = base64_decode(value.get<std::string>());
+        ArrowBufferView view;
+        view.data.as_uint8 = bytes.data();
+        view.size_bytes = static_cast<std::int64_t>(bytes.size());
+        na_ok(ArrowArrayAppendBytes(array, view), "append binary");
+    } else if (type == "list") {
+        const json& item = column.at("item");
+        for (const json& element : value) {
+            append_value(array->children[0], item, element);
+        }
+        na_ok(ArrowArrayFinishElement(array), "finish list");
+    } else if (type == "object") {
+        const json& fields = column.at("fields");
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const std::string name = fields[i].at("name").get<std::string>();
+            append_value(array->children[i], fields[i], value.contains(name) ? value.at(name) : json(nullptr));
+        }
+        na_ok(ArrowArrayFinishElement(array), "finish object");
+    } else {
+        const std::string text = type == "json" ? value.dump() : value.get<std::string>();
+        ArrowStringView view;
+        view.data = text.data();
+        view.size_bytes = static_cast<std::int64_t>(text.size());
+        na_ok(ArrowArrayAppendString(array, view), "append string");
+    }
+}
+
+// The rows of a table as a whole Arrow IPC stream, with only the columns that some row gives (as arrow_stream does).
+std::vector<std::uint8_t> arrow_stream(const json& all_columns, const json& rows) {
+    std::vector<json> columns;
+    for (const json& column : all_columns) {
+        const std::string name = column.at("name").get<std::string>();
+        bool used = false;
+        for (const json& row : rows) {
+            if (row.contains(name)) {
+                used = true;
+                break;
+            }
+        }
+        if (used) {
+            columns.push_back(column);
+        }
+    }
+    if (columns.empty() && !all_columns.empty()) {
+        columns.push_back(all_columns[0]);
+    }
+
+    ArrowSchema schema;
+    na_ok(ArrowSchemaInitFromType(&schema, NANOARROW_TYPE_STRUCT), "init row schema");
+    na_ok(ArrowSchemaAllocateChildren(&schema, static_cast<std::int64_t>(columns.size())), "allocate columns");
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        build_schema(schema.children[i], columns[i]);
+        na_ok(ArrowSchemaSetName(schema.children[i], columns[i].at("name").get<std::string>().c_str()), "name column");
+    }
+
+    ArrowArray array;
+    ArrowError error;
+    na_ok(ArrowArrayInitFromSchema(&array, &schema, &error), &error, "init array");
+    na_ok(ArrowArrayStartAppending(&array), "start appending");
+    for (const json& row : rows) {
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+            const std::string name = columns[i].at("name").get<std::string>();
+            append_value(array.children[i], columns[i], row.contains(name) ? row.at(name) : json(nullptr));
+        }
+        na_ok(ArrowArrayFinishElement(&array), "finish row");
+    }
+    na_ok(ArrowArrayFinishBuildingDefault(&array, &error), &error, "finish array");
+
+    // Wrap schema + the one array as a stream (both are moved in), and write the IPC bytes to a buffer.
+    ArrowArrayStream stream;
+    na_ok(ArrowBasicArrayStreamInit(&stream, &schema, 1), "init array stream");
+    ArrowBasicArrayStreamSetArray(&stream, 0, &array);
+
+    ArrowBuffer out;
+    ArrowBufferInit(&out);
+    ArrowIpcOutputStream sink;
+    na_ok(ArrowIpcOutputStreamInitBuffer(&sink, &out), "init output stream");
+    ArrowIpcWriter writer;
+    na_ok(ArrowIpcWriterInit(&writer, &sink), "init writer");  // takes ownership of sink
+    ArrowError write_error;
+    const int code = ArrowIpcWriterWriteArrayStream(&writer, &stream, &write_error);
+    std::vector<std::uint8_t> bytes;
+    if (code == NANOARROW_OK) {
+        bytes.assign(out.data, out.data + out.size_bytes);
+    }
+    if (stream.release != nullptr) {
+        stream.release(&stream);
+    }
+    ArrowIpcWriterReset(&writer);
+    ArrowBufferReset(&out);
+    na_ok(code, &write_error, "write array stream");
+    return bytes;
+}
+
+// Writes one write-level case to path through jazmin.hpp (throwing on a refusal, which write_level catches). The stream
+// of each table is cut into pieces of `cut` bytes, as conformance.py cuts it, to exercise the writer's piece handling.
+void write_case(const json& given, const fs::path& path, std::size_t cut) {
+    // The tables: either an explicit list, or one unnamed table from columns/rows/sortedBy.
+    std::vector<json> tables;
+    if (given.contains("tables")) {
+        for (const json& t : resolve(given.at("tables"))) {
+            tables.push_back(resolve(t));
+        }
+    } else {
+        json one = json::object();
+        one["name"] = nullptr;
+        for (const char* member : {"columns", "rows", "sortedBy"}) {
+            if (given.contains(member)) {
+                one[member] = resolve(given.at(member));
+            }
+        }
+        tables.push_back(one);
+    }
+
+    // The file-wide options the C interface takes (no secret ever goes in here).
+    json options = json::object();
+    for (const char* member : {"metadata", "chunkRows", "codec", "kdfIterations"}) {
+        if (given.contains(member)) {
+            options[member] = resolve(given.at(member));
+        }
+    }
+    if (given.contains("tables")) {
+        json list = json::array();
+        for (const json& t : tables) {
+            json o = json::object();
+            for (const char* member : {"name", "columns", "sortedBy"}) {
+                if (t.contains(member)) {
+                    o[member] = t.at(member);
+                }
+            }
+            list.push_back(o);
+        }
+        options["tables"] = list;
+    } else {
+        for (const char* member : {"columns", "sortedBy"}) {
+            if (tables[0].contains(member)) {
+                options[member] = tables[0].at(member);
+            }
+        }
+    }
+
+    jazmin::write_options write_opts;
+    if (given.contains("key")) {
+        write_opts.key(jazmin::secret(resolve(given.at("key")).get<std::string>()));
+    }
+    if (given.contains("password")) {
+        write_opts.password(jazmin::secret(resolve(given.at("password")).get<std::string>()));
+    }
+    write_opts.options(options.dump());
+
+    jazmin::writer writer = jazmin::create(path.string().c_str(), write_opts);
+    for (const json& t : tables) {
+        if (!t.contains("columns")) {
+            continue;
+        }
+        const std::vector<std::uint8_t> stream =
+            arrow_stream(t.at("columns"), t.contains("rows") ? t.at("rows") : json::array());
+        const bool named = !t.at("name").is_null();
+        const std::string table_name = named ? t.at("name").get<std::string>() : std::string();
+        const char* table = named ? table_name.c_str() : nullptr;
+        for (std::size_t start = 0; start < stream.size(); start += cut) {
+            const std::size_t n = std::min(cut, stream.size() - start);
+            writer.rows(table, "insert", stream.data() + start, n);
+        }
+    }
+    if (given.contains("files")) {
+        for (const json& stored : given.at("files")) {
+            const std::vector<std::uint8_t> data = stored_bytes(resolve(stored.at("content")));
+            json file_json = json::object();
+            for (const char* member : {"path", "type", "groups", "actions", "lock"}) {
+                if (stored.contains(member)) {
+                    file_json[member] = stored.at(member);
+                }
+            }
+            writer.file(file_json.dump().c_str(), data.data(), data.size(), nullptr);
+        }
+    }
+
+    const json done = json::parse(writer.finish());
+    for (std::size_t i = 0; i < tables.size(); ++i) {
+        const std::size_t expected = tables[i].contains("rows") ? tables[i].at("rows").size() : 0;
+        const std::size_t got = done.at(i).at("rowCount").get<std::size_t>();
+        if (got != expected) {
+            throw runner_error("rowCount " + std::to_string(got) + " != " + std::to_string(expected) + " for table " +
+                               std::to_string(i));
+        }
+    }
+}
+
+// The write level: each case written through the wrapper, refused when it says so, else read back through the wrapper
+// as its checks say. Returns (cases, wrong).
+std::pair<int, int> write_level(const std::string& level) {
+    int cases = 0;
+    int wrong = 0;
+    const fs::path folder = fs::temp_directory_path() / ("jazmin-cpp-" + level);
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);  // a clean folder, so the leftover check below is meaningful
+    fs::create_directories(folder);
+    int n = 0;
+    const std::size_t cuts[] = {std::size_t(1) << 20, 1, 7, 64};  // whole, then cut small in turn
+    for (const fs::path& file : case_files(level)) {
+        const json group = read_json_file(file);
+        for (const json& test_case : group.at("cases")) {
+            ++cases;
+            const std::string id = test_case.at("id").get<std::string>();
+            std::string name = id;
+            std::replace(name.begin(), name.end(), '/', '-');
+            const fs::path path = folder / (name + ".jzm");
+            const std::size_t cut = cuts[n++ % 4];
+            const std::string expected_error =
+                test_case.contains("expect") && test_case.at("expect").contains("error")
+                    ? test_case.at("expect").at("error").get<std::string>()
+                    : std::string();
+            bool bad = false;
+            try {
+                write_case(test_case.at("write"), path, cut);
+            } catch (const jazmin::error& e) {
+                const std::string got = kind_of(e);
+                if (got != expected_error) {
+                    std::fprintf(stderr, "%s: refused with a %s error: %s%s\n", id.c_str(), got.c_str(), e.what(),
+                                 expected_error.empty() ? "" : (" (expected " + expected_error + ")").c_str());
+                    ++wrong;
+                }
+                continue;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "%s: runner error: %s\n", id.c_str(), e.what());
+                ++wrong;
+                continue;
+            }
+            if (test_case.contains("expect")) {
+                std::fprintf(stderr, "%s: written, and should have been refused\n", id.c_str());
+                ++wrong;
+                continue;
+            }
+            for (const json& check : test_case.at("checks")) {
+                std::string why;
+                try {
+                    why = failure(check, path, false);
+                } catch (const std::exception& e) {
+                    why = std::string("runner error: ") + e.what();
+                }
+                if (!why.empty()) {
+                    std::fprintf(stderr, "%s %s: %s\n", id.c_str(), check.at("do").dump().c_str(), why.c_str());
+                    bad = true;
+                }
+            }
+            if (bad) {
+                ++wrong;
+            }
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1293,6 +1681,13 @@ int main(int argc, char** argv) {
 
     int failures = 0;
     for (const std::string& level : levels) {
+        if (level == "write") {
+            const std::pair<int, int> result = write_level(level);
+            std::fprintf(stdout, "level %s: %d of %d cases pass\n", level.c_str(), result.first - result.second,
+                         result.first);
+            failures += result.second;
+            continue;
+        }
         int cases = 0;
         int wrong = 0;
         for (const fs::path& file : case_files(level)) {
@@ -1305,7 +1700,7 @@ int main(int argc, char** argv) {
                     const std::string fixture = fixtures[i].get<std::string>();
                     std::string why;
                     try {
-                        why = failure(test_case, fixture, i % 2 == 1);
+                        why = failure(test_case, g_spec / "fixtures" / fixture, i % 2 == 1);
                     } catch (const std::exception& e) {
                         why = std::string("runner error: ") + e.what();
                     }
