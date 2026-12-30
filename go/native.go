@@ -4,6 +4,7 @@
 package jazmin
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -88,14 +89,27 @@ func lib() (*native, error) {
 
 // load finds the C library, checks its interface version and binds the functions.
 //
-// For now the library must be named by the JAZMIN_LIBRARY environment variable. A later change embeds one library per
-// system in the module and copies it out on first use (docs/design/go.md, option A); JAZMIN_LIBRARY will stay as the
-// escape hatch for systems that forbid that or that are not in the list.
+// The JAZMIN_LIBRARY environment variable, if set, names the library to load: the escape hatch for systems that forbid
+// copying one out or that are not in the embedded list. Otherwise the module copies out the library embedded for the
+// running system and loads that (library.go, docs/design/go.md, option A). A build with no embedded library and no
+// JAZMIN_LIBRARY cannot load, and says so.
 func load() (*native, error) {
 	path := os.Getenv("JAZMIN_LIBRARY")
+	cleanup := func() {}
 	if path == "" {
-		return nil, fmt.Errorf("jazmin: no C library: set JAZMIN_LIBRARY to the path of the JAZMIN C library (rust/jazmin-c)")
+		copied, done, err := copyOutBundled()
+		if errors.Is(err, errNoBundle) {
+			return nil, fmt.Errorf("jazmin: no C library for %s/%s: this build embeds none for this system; set JAZMIN_LIBRARY to the path of the JAZMIN C library (built from rust/jazmin-c)", runtime.GOOS, runtime.GOARCH)
+		}
+		if err != nil {
+			return nil, err
+		}
+		path, cleanup = copied, done
 	}
+	// Loaded from a copy of our own: once the library is open (or its loading has failed) the copy is no longer needed,
+	// so remove it when load returns. On Windows, which holds a loaded library's file, the removal is a no-op and a
+	// later run clears it (clearOld).
+	defer cleanup()
 	handle, err := openLibrary(path)
 	if err != nil {
 		return nil, fmt.Errorf("jazmin: the C library %q could not be loaded: %w", path, err)

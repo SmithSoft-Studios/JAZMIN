@@ -3,3 +3,7 @@
 *.test
 /examples/reading/reading
 /examples/writing/writing
+
+# The native C libraries are built per system by CI and the owner's release, and embedded then; never committed.
+# Only natives/README.md is kept, so the //go:embed directive still compiles in a plain checkout (library.go).
+/natives/*/

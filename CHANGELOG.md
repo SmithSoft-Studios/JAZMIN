@@ -30,6 +30,17 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `GenerateUnlockToken` / `GenerateFileUnlockToken`. The library stays purego-only; the conformance runner passes
   **both writing levels of the shared suite** — `write` and `sequences` — alongside the reading levels. **New binding
   over the existing C interface — no format or crypto change.** See `docs/USER-GUIDE.md` §31.
+- **Go: packaging, step 3, work in progress.** The module now embeds the C library for each system it supports — Linux
+  x86-64 and arm64, macOS arm64 and x86-64, Windows x86-64 — with `//go:embed`, and on first use copies the right one
+  out to a folder of the user's own and loads it from there, so a user needs no C toolchain and sets nothing (the same
+  way the Java jar does). `JAZMIN_LIBRARY` stays as the override, for a system not in that list or one that forbids
+  copying a library out. The library binaries are built per system and are not committed to the repository: a new
+  workflow (`.github/workflows/go-package.yml`) builds the given-out library (without the test-certificate function)
+  from `rust/jazmin-c` for the five systems and then runs both examples on each of them with Go alone — no
+  `JAZMIN_LIBRARY`, no Rust — proving the module works as a user would get it. Publishing (pushing the version tag, with
+  the natives built into the tagged tree, and serving the `go-import` meta tag) is a release and is the owner's. **New
+  binding over the existing C interface — no format or crypto change.** See `docs/design/go.md` (step 3) and
+  `go/README.md`.
 - **Core, Python, C and Java: a table's rows as a JSON Schema in one call (`Table::json_schema()` (Rust core),
   `reader.json_schema()` (Python), `jazmin_json_schema(reader, table, out, error)` (C), `JazminReader.jsonSchema(table)`
   (Java)).** Ports Part 1 of J-8 from the JS/.NET reference to the four remaining surfaces: a JSON Schema (draft

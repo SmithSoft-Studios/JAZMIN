@@ -8366,11 +8366,13 @@ It is **pure Go**: it loads the C library with [purego](https://github.com/ebite
 files, locks, masked columns and publisher signatures — so Go reads exactly the files JavaScript, .NET, Python, C and
 Java read. It needs **Go 1.21 or later** and its only dependency is purego.
 
-> **Work in progress.** Reading (this section) and writing (section 31) are both here and pass the shared conformance
-> suite. What is left is packaging: an embedded C library per system, so no `JAZMIN_LIBRARY` is needed. The module is
-> not published yet: `go get go.smithsoft.co.za/jazmin` will work once it is tagged. For now use it from the repository,
-> and name the C library (built from [rust/jazmin-c](../rust/jazmin-c/README.md)) with the `JAZMIN_LIBRARY` environment
-> variable.
+> **Work in progress.** Reading (this section), writing (section 31) and packaging are all here and pass the shared
+> conformance suite: a released build embeds the C library for each system (Linux x86-64 and arm64, macOS arm64 and
+> x86-64, Windows x86-64) and copies it out on first use, so a user installs nothing else and sets nothing. The module
+> is not published yet: `go get go.smithsoft.co.za/jazmin` will work once the owner tags a release. To use it from a
+> checkout of the repository — which embeds no library, since the binaries are not committed — name the C library
+> (built from [rust/jazmin-c](../rust/jazmin-c/README.md)) with the `JAZMIN_LIBRARY` environment variable, which also
+> stays as the override on any system.
 
 ```go
 import (

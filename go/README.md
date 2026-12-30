@@ -7,16 +7,22 @@ library with [purego](https://github.com/ebitengine/purego), so it builds with `
 toolchain. The design is in [docs/design/go.md](../docs/design/go.md), and the user guide sections are
 [docs/USER-GUIDE.md §30 (reading)](../docs/USER-GUIDE.md#30-go-reading) and [§31 (writing)](../docs/USER-GUIDE.md#31-go-writing).
 
-> **Work in progress.** Reading and writing are both here and pass the shared conformance suite; the step left is an
-> embedded C library per system (so no `JAZMIN_LIBRARY` is needed). Until then: build the C library from
-> [rust/jazmin-c](../rust/jazmin-c/README.md) and name it with the `JAZMIN_LIBRARY` environment variable. Until 1.0 the
-> API may still change.
+> **Work in progress.** Reading, writing and packaging are all here and pass the shared conformance suite: a released
+> build embeds the C library for each system and copies it out on first use, so a user installs nothing else and sets
+> nothing. It is not yet published — pushing the version tag is a release, and the owner's. A plain checkout of this
+> repository embeds no library (the binaries are not committed), so to build from it set the `JAZMIN_LIBRARY`
+> environment variable to a C library you built from [rust/jazmin-c](../rust/jazmin-c/README.md); that variable also
+> stays as the override on any system. Until 1.0 the API may still change.
 
 ## What you need
 
 - Go 1.21 or later. It is tested on the two most recent Go releases, on Linux, macOS and Windows.
 - The module's only dependency is purego. Apache Arrow for Go is used only by the conformance runner and the example,
   which are their own modules, so it is not pulled into a program that only `go get`s the library.
+- **No C toolchain and nothing to install for the C library.** A released build embeds one library per system (Linux
+  x86-64 and arm64, macOS arm64 and x86-64, Windows x86-64) and copies the right one out to a folder of your own on
+  first use, loading it from there (about 40 ms, once) — the same way the Java jar does. To load a library of your own
+  instead — a system not in that list, or one that forbids copying a library out — set `JAZMIN_LIBRARY` to its path.
 
 ```go
 module go.smithsoft.co.za/jazmin

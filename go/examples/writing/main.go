@@ -2,9 +2,11 @@
 // rows to it (as an Apache Arrow IPC stream) and stores a file inside it, then reopens the file and shows what it
 // holds.
 //
-// Run it with the C library on the path given by JAZMIN_LIBRARY (rust/jazmin-c), and an optional path for the file to
-// make (a temporary file by default):
+// A released build of the binding embeds the C library and loads it on its own, so run it with just an optional path
+// for the file to make (a temporary file by default). From a checkout of the repository (no library embedded), name
+// the C library you built from rust/jazmin-c with JAZMIN_LIBRARY:
 //
+//	go run .
 //	JAZMIN_LIBRARY=/path/to/libjazmin_c.so go run .
 //	JAZMIN_LIBRARY=/path/to/libjazmin_c.so go run . people.jzm
 //
