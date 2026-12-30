@@ -18,6 +18,20 @@ numbers: their releases are under "Python package" and "Java library" headings.
   SHA-256 of each archive is printed, and a release (a `c-v*` tag, after the owner's approval) attaches them. This is
   the groundwork for the C++ header `jazmin.hpp` (`docs/design/cpp.md`), which will travel in the same archive. **New
   release machinery over the existing C interface — no format or crypto change.**
+- **C++: a reading binding (`jazmin.hpp`), `#572` step 2, work in progress.** A header-only C++17 layer over the C
+  interface (`docs/design/cpp.md`): RAII `reader` / `stream` / `buffer` / `secret`, a `kind` enum and an exception
+  hierarchy, with an `error_info&` noexcept overload of every call and a `JAZMIN_NO_EXCEPTIONS` build; option builders
+  (`open_options`, `query`, `csv_options`, `export_options`) that write the C interface's JSON internally, and `open`
+  for a path or bytes. No third-party dependency; secrets never pass through JSON. It reads exactly what the other
+  libraries read: the conformance suite's seven reading levels (`plain`, `query`, `encrypted`, `shared`, `merged`,
+  `files`, `signed`) run **through the header** (`cpp/tests/conformance`), decoding Arrow with nanoarrow and parsing
+  cases with nlohmann/json — both test-only, neither needed by a user of the header. The header compiles warnings-as-
+  errors on GCC, Clang, Apple-Clang and MSVC, as C++17 and C++20, with and without exceptions; the tests also run under
+  AddressSanitizer and UndefinedBehaviorSanitizer. Reading through the header is indistinguishable from the C interface
+  it wraps (200,000 rows drained as an Arrow stream, one `ubuntu-latest` runner, median of 7: ~211 ms and +9.4 MB
+  against the C interface's ~212 ms and +9.6 MB). Writing (`jazmin.hpp` step 3) and the Arrow convenience header
+  (`jazmin_arrow.hpp`, step 4) are still to come. **New binding over the existing C interface — no format or crypto
+  change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /
