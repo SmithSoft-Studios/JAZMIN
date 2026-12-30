@@ -29,7 +29,9 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-using json = nlohmann::json;
+// ordered_json preserves object key order, which a shape's definition needs: the order of a shape's members is the
+// order of the exported elements. Equality is then order-sensitive, so objects are compared with same() below.
+using json = nlohmann::ordered_json;
 
 namespace {
 
@@ -1069,6 +1071,40 @@ std::string shorten(const json& value) {
     return text.size() > 600 ? text.substr(0, 600) : text;
 }
 
+// Whether two values are the same as the suite compares them (conformance.py same): objects by name (order ignored),
+// arrays in order, numbers by value, and never a bool for a number or null for anything else.
+bool same(const json& expected, const json& actual) {
+    if (expected.is_boolean() || actual.is_boolean() || expected.is_null() || actual.is_null()) {
+        return expected == actual;
+    }
+    if (expected.is_object()) {
+        if (!actual.is_object() || expected.size() != actual.size()) {
+            return false;
+        }
+        for (auto it = expected.begin(); it != expected.end(); ++it) {
+            if (!actual.contains(it.key()) || !same(it.value(), actual.at(it.key()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (expected.is_array()) {
+        if (!actual.is_array() || expected.size() != actual.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            if (!same(expected[i], actual[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (expected.is_number()) {
+        return actual.is_number() && expected == actual;
+    }
+    return expected.is_string() && actual.is_string() && expected == actual;
+}
+
 // Why a case fails for one file, or empty when it passes.
 std::string failure(const json& test_case, const std::string& file, bool from_memory) {
     const json expected = resolve(test_case.at("expect"));
@@ -1097,7 +1133,7 @@ std::string failure(const json& test_case, const std::string& file, bool from_me
     }
     if (expected.contains("describe")) {
         for (auto it = expected.at("describe").begin(); it != expected.at("describe").end(); ++it) {
-            if (!actual.at("describe").contains(it.key()) || actual.at("describe").at(it.key()) != it.value()) {
+            if (!actual.at("describe").contains(it.key()) || !same(it.value(), actual.at("describe").at(it.key()))) {
                 return "describe mismatch at " + it.key() + ": expected " + shorten(it.value()) + ", got " +
                        (actual.at("describe").contains(it.key()) ? shorten(actual.at("describe").at(it.key()))
                                                                  : std::string("(absent)"));
@@ -1105,7 +1141,7 @@ std::string failure(const json& test_case, const std::string& file, bool from_me
         }
         return "";
     }
-    return expected == actual ? "" : "expected " + shorten(expected) + ", got " + shorten(actual);
+    return same(expected, actual) ? "" : "expected " + shorten(expected) + ", got " + shorten(actual);
 }
 
 std::vector<fs::path> case_files(const std::string& level) {
