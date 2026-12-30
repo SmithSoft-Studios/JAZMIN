@@ -131,7 +131,7 @@ std::string moment_text(std::int64_t ms) {
     std::int64_t d = doy - (153 * mp + 2) / 5 + 1;
     std::int64_t m = mp + (mp < 10 ? 3 : -9);
     y += (m <= 2);
-    char buffer[40];
+    char buffer[96];  // generous: the year is an int64, so GCC cannot prove a 4-digit width
     std::snprintf(buffer, sizeof(buffer), "%04lld-%02lld-%02lldT%02d:%02d:%02d.%03dZ", static_cast<long long>(y),
                   static_cast<long long>(m), static_cast<long long>(d), hh, mm, ss, mmm);
     return std::string(buffer);
