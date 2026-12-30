@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -200,6 +201,300 @@ std::string base64(const std::uint8_t* data, std::size_t len) {
         out.push_back(table[(n >> 12) & 63]);
         out.push_back(table[(n >> 6) & 63]);
         out.push_back('=');
+    }
+    return out;
+}
+
+std::string sha256_hex(const std::uint8_t* data, std::size_t len) {
+    static const std::uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    auto rotr = [](std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
+    std::uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                          0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::vector<std::uint8_t> msg(data, data + len);
+    std::uint64_t bits = static_cast<std::uint64_t>(len) * 8;
+    msg.push_back(0x80);
+    while (msg.size() % 64 != 56) {
+        msg.push_back(0);
+    }
+    for (int i = 7; i >= 0; --i) {
+        msg.push_back(static_cast<std::uint8_t>(bits >> (i * 8)));
+    }
+    for (std::size_t off = 0; off < msg.size(); off += 64) {
+        std::uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<std::uint32_t>(msg[off + i * 4]) << 24) |
+                   (static_cast<std::uint32_t>(msg[off + i * 4 + 1]) << 16) |
+                   (static_cast<std::uint32_t>(msg[off + i * 4 + 2]) << 8) |
+                   static_cast<std::uint32_t>(msg[off + i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            std::uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            std::uint32_t ch = (e & f) ^ (~e & g);
+            std::uint32_t t1 = hh + S1 + ch + K[i] + w[i];
+            std::uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            std::uint32_t t2 = S0 + maj;
+            hh = g;
+            g = f;
+            f = e;
+            e = d + t1;
+            d = c;
+            c = b;
+            b = a;
+            a = t1 + t2;
+        }
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        h[5] += f;
+        h[6] += g;
+        h[7] += hh;
+    }
+    char hex[65];
+    for (int i = 0; i < 8; ++i) {
+        std::snprintf(hex + i * 8, 9, "%08x", static_cast<unsigned>(h[i]));
+    }
+    return std::string(hex, 64);
+}
+
+// Removes whitespace outside strings, the form a shape's JSON is compared in (conformance.py).
+std::string strip_json_ws(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool in_string = false;
+    bool escaped = false;
+    for (char c : s) {
+        if (in_string) {
+            out.push_back(c);
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                in_string = false;
+            }
+        } else if (c == '"') {
+            in_string = true;
+            out.push_back(c);
+        } else if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string utf8_of(long cp) {
+    std::string out;
+    if (cp < 0) {
+        return out;
+    }
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    return out;
+}
+
+// The text an XML reader gives, re-escaped to the four named escapes (conformance.py comparable_xml encode()).
+std::string xml_encode(const std::string& part, bool attribute) {
+    std::string a;
+    for (std::size_t i = 0; i < part.size(); ++i) {
+        if (part[i] == '\r' && i + 1 < part.size() && part[i + 1] == '\n') {
+            a.push_back(attribute ? ' ' : '\n');
+            ++i;
+        } else if (part[i] == '\r' || (attribute && (part[i] == '\t' || part[i] == '\n'))) {
+            a.push_back(attribute ? ' ' : '\n');
+        } else {
+            a.push_back(part[i]);
+        }
+    }
+    std::string b;
+    for (std::size_t i = 0; i < a.size();) {
+        if (a[i] == '&') {
+            std::size_t semi = a.find(';', i + 1);
+            if (semi != std::string::npos) {
+                std::string ent = a.substr(i + 1, semi - i - 1);
+                std::string rep;
+                bool ok = true;
+                if (ent == "amp") {
+                    rep = "&";
+                } else if (ent == "lt") {
+                    rep = "<";
+                } else if (ent == "gt") {
+                    rep = ">";
+                } else if (ent == "quot") {
+                    rep = "\"";
+                } else if (ent == "apos") {
+                    rep = "'";
+                } else if (!ent.empty() && ent[0] == '#') {
+                    const bool hex = ent.size() > 1 && (ent[1] == 'x' || ent[1] == 'X');
+                    const std::string digits = ent.substr(hex ? 2 : 1);
+                    const bool valid = !digits.empty() &&
+                                       digits.find_first_not_of(hex ? "0123456789abcdefABCDEF" : "0123456789") ==
+                                           std::string::npos;
+                    if (valid) {
+                        rep = utf8_of(std::strtol(digits.c_str(), nullptr, hex ? 16 : 10));
+                    } else {
+                        ok = false;
+                    }
+                } else {
+                    ok = false;
+                }
+                if (ok) {
+                    b += rep;
+                    i = semi + 1;
+                    continue;
+                }
+            }
+            b.push_back('&');
+            ++i;
+        } else {
+            b.push_back(a[i]);
+            ++i;
+        }
+    }
+    std::string out;
+    for (char c : b) {
+        if (c == '&') {
+            out += "&amp;";
+        } else if (c == '<') {
+            out += "&lt;";
+        } else if (c == '>') {
+            out += "&gt;";
+        } else if (c == '"') {
+            out += "&quot;";
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool only_ws(const std::string& s) {
+    return s.find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
+std::string trim_ws(const std::string& s) {
+    std::size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) {
+        return "";
+    }
+    std::size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+// XML in the form cases compare (README, "The XML of a shape"): no declaration, no whitespace between elements, an
+// empty element as a start tag and an end tag, and no character reference but the four escapes. conformance.py.
+std::string comparable_xml(const std::string& xml) {
+    std::string out;
+    std::size_t i = 0;
+    const std::size_t n = xml.size();
+    while (i < n) {
+        if (xml[i] == '<') {
+            std::size_t j = i + 1;
+            bool in_quote = false;
+            while (j < n) {
+                if (xml[j] == '"') {
+                    in_quote = !in_quote;
+                } else if (xml[j] == '>' && !in_quote) {
+                    break;
+                }
+                ++j;
+            }
+            std::string token = xml.substr(i, j - i + 1);  // includes '>'
+            i = j + 1;
+            if (token.size() >= 2 && token[1] == '?') {
+                continue;  // a processing instruction
+            }
+            if (token.size() >= 2 && token[1] == '/') {
+                out += "</" + trim_ws(token.substr(2, token.size() - 3)) + ">";
+                continue;
+            }
+            const bool empty = token.size() >= 3 && token[token.size() - 2] == '/';
+            std::string inner = token.substr(1, token.size() - (empty ? 3 : 2));
+            std::size_t name_end = inner.find_first_of(" \t\r\n");
+            std::string name = inner.substr(0, name_end);
+            std::string attributes;
+            std::size_t p = name_end == std::string::npos ? inner.size() : name_end;
+            while (p < inner.size()) {
+                while (p < inner.size() && (inner[p] == ' ' || inner[p] == '\t' || inner[p] == '\r' || inner[p] == '\n')) {
+                    ++p;
+                }
+                if (p >= inner.size()) {
+                    break;
+                }
+                std::size_t aname_start = p;
+                while (p < inner.size() && inner[p] != '=' && inner[p] != ' ' && inner[p] != '\t' && inner[p] != '\r' &&
+                       inner[p] != '\n') {
+                    ++p;
+                }
+                std::string aname = inner.substr(aname_start, p - aname_start);
+                while (p < inner.size() && (inner[p] == ' ' || inner[p] == '\t' || inner[p] == '\r' || inner[p] == '\n')) {
+                    ++p;
+                }
+                if (p >= inner.size() || inner[p] != '=') {
+                    break;
+                }
+                ++p;  // '='
+                while (p < inner.size() && (inner[p] == ' ' || inner[p] == '\t' || inner[p] == '\r' || inner[p] == '\n')) {
+                    ++p;
+                }
+                if (p >= inner.size() || inner[p] != '"') {
+                    break;
+                }
+                ++p;  // opening quote
+                std::size_t aval_start = p;
+                while (p < inner.size() && inner[p] != '"') {
+                    ++p;
+                }
+                std::string aval = inner.substr(aval_start, p - aval_start);
+                if (p < inner.size()) {
+                    ++p;  // closing quote
+                }
+                attributes += " " + aname + "=\"" + xml_encode(aval, true) + "\"";
+            }
+            out += "<" + name + attributes + ">";
+            if (empty) {
+                out += "</" + name + ">";
+            }
+        } else {
+            std::size_t j = i;
+            while (j < n && xml[j] != '<') {
+                ++j;
+            }
+            std::string text = xml.substr(i, j - i);
+            i = j;
+            if (!only_ws(text)) {
+                out += xml_encode(text, false);
+            }
+        }
     }
     return out;
 }
@@ -672,6 +967,71 @@ json perform(const json& test_case, const fs::path& path, bool from_memory) {
         result["merged"] = merged;
         return result;
     }
+    if (op == "files") {
+        json out = json::array();
+        for (const json& f : json::parse(reader.describe_json("files"))) {
+            json entry = json::object();
+            for (const char* key : {"path", "type", "size", "sha256", "lock"}) {
+                if (f.contains(key)) {
+                    entry[key] = f.at(key);
+                }
+            }
+            out.push_back(entry);
+        }
+        result["files"] = out;
+        return result;
+    }
+    if (op == "actions") {
+        for (const json& f : json::parse(reader.describe_json("files"))) {
+            if (f.at("path") == action.at("path")) {
+                result["actions"] = f.at("actions");
+                return result;
+            }
+        }
+        throw jazmin::validation_error("no such file");  // a path not in the list is the caller's mistake
+    }
+    if (op == "read-file") {
+        jazmin::buffer data = reader.read_file(action.at("path").get<std::string>().c_str());
+        json f = json::object();
+        f["size"] = data.size();
+        f["sha256"] = sha256_hex(data.data(), data.size());
+        result["file"] = f;
+        return result;
+    }
+    if (op == "read-file-range") {
+        const std::uint64_t start = action.contains("start") ? action.at("start").get<std::uint64_t>() : 0;
+        const std::uint64_t end = action.contains("end") && !action.at("end").is_null()
+                                      ? action.at("end").get<std::uint64_t>()
+                                      : UINT64_MAX;
+        jazmin::buffer data = reader.read_file(action.at("path").get<std::string>().c_str(), start, end);
+        result["bytes"] = base64(data.data(), data.size());
+        return result;
+    }
+    if (op == "shape") {
+        const bool xml = action.contains("format") && action.at("format") == "xml";
+        jazmin::export_options opts;
+        if (action.contains("filter")) {
+            opts.filter(action.at("filter").dump());
+        }
+        if (action.contains("format")) {
+            opts.as_xml(xml);
+        }
+        if (action.contains("root")) {
+            opts.root(action.at("root").get<std::string>());
+        }
+        if (action.contains("pretty") && !xml) {
+            opts.pretty(action.at("pretty").get<bool>());
+        }
+        const json& shape = action.at("shape");
+        const char* table_arg = shape.is_string() ? nullptr : (name ? name->c_str() : nullptr);
+        std::string exported = reader.export_shape(table_arg, shape.dump(), opts);
+        if (xml) {
+            result["xml"] = comparable_xml(exported);
+        } else {
+            result["json"] = strip_json_ws(exported);
+        }
+        return result;
+    }
     if (op == "read-all") {
         json file = json::parse(reader.describe_json("file"));
         for (const json& t : file.at("tables")) {
@@ -774,7 +1134,7 @@ int main(int argc, char** argv) {
         levels.emplace_back(argv[i]);
     }
     if (levels.empty()) {
-        levels = {"plain", "query", "encrypted", "shared", "merged"};  // the levels this slice implements
+        levels = {"plain", "query", "encrypted", "shared", "merged", "files"};  // the levels this slice implements
     }
 
     int failures = 0;
