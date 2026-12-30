@@ -11,11 +11,14 @@ numbered sections of the two quickstarts, each printing what it shows:
 
 Python and Java have their own quickstarts ([`python/examples/quickstart.py`](../python/examples/quickstart.py),
 [`java/examples/Quickstart.java`](../java/examples/Quickstart.java)) and prove every feature they cover against the
-shared conformance suite. **Go** reads JAZMIN files (writing comes later): its quickstart is
-[`go/examples/reading`](../go/examples/reading/main.go) (`JAZMIN_LIBRARY=… go run ./examples/reading <file.jzm>` in
-`go/`), and its coverage of the reading rows below — open, describe, count, filters, exports, Arrow streams, stored
-files, masked columns, locks and publisher signatures — is proved by the Go conformance runner passing every reading
-level, rather than numbered here while the binding is in progress. See [USER-GUIDE §30](USER-GUIDE.md#30-go-reading).
+shared conformance suite. **Go** reads and writes JAZMIN files: its quickstarts are
+[`go/examples/reading`](../go/examples/reading/main.go) and [`go/examples/writing`](../go/examples/writing/main.go)
+(`JAZMIN_LIBRARY=… go run ./examples/reading <file.jzm>`, and `… go run ./examples/writing` in `go/`). Its coverage of
+the rows below — reading (open, describe, count, filters, exports, Arrow streams, stored files, masked columns, locks,
+publisher signatures) and writing (create, append, update, CSV/JSON/XML import, change files, compaction, key
+rotation) — is proved by the Go conformance runner passing every reading and writing level, rather than numbered here
+while the binding is in progress (the last step left is packaging the C library per system). See
+[USER-GUIDE §30](USER-GUIDE.md#30-go-reading) and [§31](USER-GUIDE.md#31-go-writing).
 
 A feature added later gets a row here, a quickstart section in both languages, and a demo when people see it in a
 viewer.

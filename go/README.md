@@ -1,14 +1,16 @@
 # JAZMIN for Go
 
-Reads JAZMIN files from Go by calling the C interface on the Rust core ([rust/jazmin-c](../rust/jazmin-c/README.md)).
-No Go code knows the file format, so Go reads exactly what JavaScript, .NET, Python, C and Java read, and passes the
-same conformance suite. It is **pure Go**: it loads the C library with [purego](https://github.com/ebitengine/purego),
-so it builds with `CGO_ENABLED=0` and needs no C toolchain. The design is in [docs/design/go.md](../docs/design/go.md),
-and the user guide section is [docs/USER-GUIDE.md §30](../docs/USER-GUIDE.md#30-go-reading).
+Reads and writes JAZMIN files from Go by calling the C interface on the Rust core
+([rust/jazmin-c](../rust/jazmin-c/README.md)). No Go code knows the file format, so Go reads and writes exactly what
+JavaScript, .NET, Python, C and Java do, and passes the same conformance suite. It is **pure Go**: it loads the C
+library with [purego](https://github.com/ebitengine/purego), so it builds with `CGO_ENABLED=0` and needs no C
+toolchain. The design is in [docs/design/go.md](../docs/design/go.md), and the user guide sections are
+[docs/USER-GUIDE.md §30 (reading)](../docs/USER-GUIDE.md#30-go-reading) and [§31 (writing)](../docs/USER-GUIDE.md#31-go-writing).
 
-> **Work in progress.** This step is reading. Writing, and an embedded C library per system (so no `JAZMIN_LIBRARY`
-> is needed), come in later steps. Until then: build the C library from [rust/jazmin-c](../rust/jazmin-c/README.md)
-> and name it with the `JAZMIN_LIBRARY` environment variable. Until 1.0 the API may still change.
+> **Work in progress.** Reading and writing are both here and pass the shared conformance suite; the step left is an
+> embedded C library per system (so no `JAZMIN_LIBRARY` is needed). Until then: build the C library from
+> [rust/jazmin-c](../rust/jazmin-c/README.md) and name it with the `JAZMIN_LIBRARY` environment variable. Until 1.0 the
+> API may still change.
 
 ## What you need
 
@@ -71,6 +73,23 @@ See [docs/USER-GUIDE.md §30](../docs/USER-GUIDE.md#30-go-reading) for the full 
 `Export`, `GetRow`, `ReadFile`, `Unlock`, `Verify`, the `Query` builder and the typed `errors.Is` sentinels), and
 [examples/reading](examples/reading/main.go) for a runnable tour.
 
+## A first write
+
+```go
+key, _ := jazmin.GenerateKey()
+w, _ := jazmin.Create("people.jzm", jazmin.WriteOptions{
+	Key:         key,
+	OptionsJSON: `{"columns":[{"name":"id","type":"int"},{"name":"name","type":"string"}]}`,
+})
+defer w.Close()
+w.RowsCSV("", jazmin.Insert, []byte("id,name\n1,Ann\n2,Bo\n"), "") // or Rows(...) with an Arrow IPC stream
+w.Finish()
+```
+
+See [docs/USER-GUIDE.md §31](../docs/USER-GUIDE.md#31-go-writing) for the full writing surface (`Create`/`Append`/`Update`,
+Arrow and CSV/JSON/XML rows, stored files, change files, `Compact`, `RotateKey`/`RotateOwnerKey`, key generation and
+the `Secrets` map), and [examples/writing](examples/writing/main.go) for a runnable tour.
+
 ## Building and testing from the repository
 
 ```sh
@@ -80,5 +99,5 @@ cargo build --release --locked --package jazmin-c            # add --features te
 # 2. Point the library at it and run the tests (from this directory):
 export JAZMIN_LIBRARY="$PWD/../rust/target/release/libjazmin_c.so"   # .dylib on macOS, jazmin_c.dll on Windows
 go test ./...
-( cd conformance && go test ./... )                          # the shared conformance suite, every reading level
+( cd conformance && go test ./... )                          # the shared conformance suite, every reading and writing level
 ```

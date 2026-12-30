@@ -152,7 +152,12 @@ func resolve(t *testing.T, value any) any {
 }
 
 func runCase(t *testing.T, fixture string, c aCase) {
-	path := filepath.Join(spec, "fixtures", filepath.FromSlash(fixture))
+	runAt(t, fixture, filepath.Join(spec, "fixtures", filepath.FromSlash(fixture)), c)
+}
+
+// runAt runs one case's single op against the file already at path (a fixture, or one the write levels just wrote)
+// and checks its result. The write levels reuse it for each of a case's checks.
+func runAt(t *testing.T, fixture, path string, c aCase) {
 	op := str(c.do["op"])
 
 	// read-all opens, reads every row, and either must fail with a kind (error), may fail with a kind (errorIfAny),
@@ -221,6 +226,9 @@ func runCase(t *testing.T, fixture string, c aCase) {
 	switch op {
 	case "open":
 		// Opened without error, as the case expects.
+	case "send":
+		// A change file made with this key (spec 7.9): no error when the key may send these changes, else the refusal.
+		opErr = sendOp(reader, c.do, c.open)
 	case "count":
 		var n int64
 		n, opErr = reader.CountWhere(query(c.do, table))
@@ -288,9 +296,36 @@ func runCase(t *testing.T, fixture string, c aCase) {
 	if opErr != nil {
 		t.Fatalf("[%s] %s: %v", fixture, op, opErr)
 	}
-	if op != "open" {
+	if op != "open" && op != "send" {
 		equal(t, fixture, got, want)
 	}
+}
+
+// sendOp makes a change file with the reader's key, to check the key may send a case's changes (spec 7.9). A file
+// with a key of its own seals the change file with it; a file shared with access keys (an open key that begins
+// "jza1-") seals it with the open key's submission key, so no key is given here.
+func sendOp(reader *jazmin.Reader, do, open map[string]any) error {
+	changes := map[string]any{}
+	for _, member := range []string{"update", "add", "delete"} {
+		if v, ok := do[member]; ok {
+			changes[member] = v
+		}
+	}
+	encoded, err := json.Marshal(changes)
+	if err != nil {
+		return err
+	}
+	var seal []jazmin.Option
+	if key := str(open["key"]); !strings.HasPrefix(key, "jza1") {
+		if key != "" {
+			seal = append(seal, jazmin.WithKey(key))
+		}
+		if password := str(open["password"]); password != "" {
+			seal = append(seal, jazmin.WithPassword(password))
+		}
+	}
+	_, err = reader.WriteChanges(string(encoded), seal...)
+	return err
 }
 
 // readAll opens the file, reads every row of every table and then verifies the whole file, returning the first error.

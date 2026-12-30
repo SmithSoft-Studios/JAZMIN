@@ -156,6 +156,26 @@ func (r *Reader) Unlock(lock, password, unlockToken string) error {
 	return r.n.check(status, errPtr)
 }
 
+// WriteChanges makes a change file (spec 7.9): what the holder of this reader's key wants changed, for the file's
+// owner to apply with ApplyChanges. changesJSON is {"update":[…],"add":[…],"delete":[…]}. Give the key or password the
+// reader was opened with (WithKey, WithPassword) for a file that has one; a file shared with access keys takes
+// neither (the change file is sealed with the open access key's submission key).
+func (r *Reader) WriteChanges(changesJSON string, opts ...Option) ([]byte, error) {
+	if r.handle == 0 {
+		return nil, errClosed
+	}
+	o := collect(opts)
+	cs := &cstrings{}
+	var buf cBuffer
+	var errPtr uintptr
+	status := r.n.writeChanges(r.handle, cs.str(changesJSON), cs.opt(o.key, o.key != ""), cs.opt(o.password, o.password != ""), &buf, &errPtr)
+	cs.keepAlive()
+	if err := r.n.check(status, errPtr); err != nil {
+		return nil, err
+	}
+	return r.n.takeBytes(&buf), nil
+}
+
 // Export runs an export shape over a table's rows and returns its JSON or XML as bytes. shape is the shape object as
 // JSON, or the name of a saved shape as a JSON string ("\"invoice\"") — in which case table must be "". optionsJSON
 // may be "" or {"filter":…,"format":"json"|"xml","pretty":false,"root":"export"}.

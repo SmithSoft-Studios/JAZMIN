@@ -57,6 +57,7 @@ and so does a **Java** library ([section 29](#29-java-reading-and-writing)). A *
 28. [Reading from C](#28-reading-from-c)
 29. [Java: reading and writing](#29-java-reading-and-writing)
 30. [Go: reading](#30-go-reading)
+31. [Go: writing](#31-go-writing)
 
 ---
 
@@ -8365,10 +8366,11 @@ It is **pure Go**: it loads the C library with [purego](https://github.com/ebite
 files, locks, masked columns and publisher signatures — so Go reads exactly the files JavaScript, .NET, Python, C and
 Java read. It needs **Go 1.21 or later** and its only dependency is purego.
 
-> **Work in progress.** This first step is reading. Writing, and an embedded C library per system (so no
-> `JAZMIN_LIBRARY` is needed), come in later steps. The module is not published yet: `go get go.smithsoft.co.za/jazmin`
-> will work once it is tagged. For now use it from the repository, and name the C library (built from
-> [rust/jazmin-c](../rust/jazmin-c/README.md)) with the `JAZMIN_LIBRARY` environment variable.
+> **Work in progress.** Reading (this section) and writing (section 31) are both here and pass the shared conformance
+> suite. What is left is packaging: an embedded C library per system, so no `JAZMIN_LIBRARY` is needed. The module is
+> not published yet: `go get go.smithsoft.co.za/jazmin` will work once it is tagged. For now use it from the repository,
+> and name the C library (built from [rust/jazmin-c](../rust/jazmin-c/README.md)) with the `JAZMIN_LIBRARY` environment
+> variable.
 
 ```go
 import (
@@ -8437,3 +8439,98 @@ page, _ := reader.ReadFile("index.html", 0, jazmin.ReadWhole) // a stored file (
 A runnable tour is [go/examples/reading](../go/examples/reading/main.go). The module passes every reading level of the
 shared conformance suite (plain, query, encrypted, shared, files, signed and merged), proved the same way as the other
 bindings.
+
+## 31. Go: writing
+
+The same module writes files, by the same route: it calls the C library, so Go writes exactly what JavaScript, .NET,
+Python, C and Java write. A writer is made with `Create` (a new file), `Append` (rows added after the file's last
+version) or `Update` (the file written again, with changes). You give it rows — as an Arrow IPC stream, or a whole CSV,
+JSON or XML document — and stored files, then `Finish` does the work and reports what it did. Nothing is at the path
+until `Finish`; a writer given up (by `Close` before `Finish`) leaves the file as it was.
+
+```go
+import (
+    "bytes"
+
+    "github.com/apache/arrow-go/v18/arrow"
+    "github.com/apache/arrow-go/v18/arrow/array"
+    "github.com/apache/arrow-go/v18/arrow/ipc"
+    "github.com/apache/arrow-go/v18/arrow/memory"
+
+    jazmin "go.smithsoft.co.za/jazmin"
+)
+
+key, _ := jazmin.GenerateKey()                               // a new file key ("jzk1-…"); keep it
+writer, err := jazmin.Create("people.jzm", jazmin.WriteOptions{
+    Key:         key,                                        // omit for a plain file; Password for a password
+    OptionsJSON: `{"columns":[{"name":"id","type":"int"},{"name":"name","type":"string"}]}`,
+})
+if err != nil {
+    return err
+}
+defer writer.Close()
+
+// Rows as an Arrow IPC stream — the reverse of reading (section 30).
+schema := arrow.NewSchema([]arrow.Field{
+    {Name: "id", Type: arrow.PrimitiveTypes.Int64},
+    {Name: "name", Type: arrow.BinaryTypes.String},
+}, nil)
+b := array.NewRecordBuilder(memory.NewGoAllocator(), schema)
+b.Field(0).(*array.Int64Builder).AppendValues([]int64{1, 2}, nil)
+b.Field(1).(*array.StringBuilder).AppendValues([]string{"Ann", "Bo"}, nil)
+record := b.NewRecord()
+
+var buf bytes.Buffer
+ipcw := ipc.NewWriter(&buf, ipc.WithSchema(schema), ipc.WithAllocator(memory.NewGoAllocator()))
+_ = ipcw.Write(record)
+_ = ipcw.Close()
+if err := writer.Rows("", jazmin.Insert, buf.Bytes()); err != nil {   // "" is the first (or only) table
+    return err
+}
+
+// Or, with no Arrow library at all, give a whole CSV, JSON or XML document:
+//   writer.RowsCSV("", jazmin.Insert, []byte("id,name\n1,Ann\n2,Bo\n"), "")
+
+written, err := writer.Finish()     // written.Tables: [{Table, RowCount, Inserted, Updated, Deleted}]
+```
+
+- **`Create`, `Append`, `Update`** all return a `*Writer` and take the same `WriteOptions`: `Key` or `Password` to
+  encrypt (or open, for an append or update), `OptionsJSON` for everything the C interface documents for that kind of
+  write (for a new file: `columns` or `tables`, `metadata`, `codec`, `chunkRows`, `sortedBy`, `access` and its grants,
+  `locks`; for an append or update: the `table`, `keyColumns`, `delete`, `grants`, `revoke`, the tables' changes, and
+  so on — sections 22 and 23), and `Secrets`. An append or an update holds the file's lock until `Finish` or `Close`.
+- **Rows come as an Arrow IPC stream.** `writer.Rows(table, how, data)` takes a piece of an Arrow stream, so you build
+  records with [Apache Arrow for Go](https://github.com/apache/arrow-go) and hand them over a batch at a time; the
+  pieces may be cut anywhere. `how` is `jazmin.Insert`, or `jazmin.Upsert` (an append or update only) to replace the
+  rows matching the options' `keyColumns`. Apache Arrow for Go is a choice of your program, not a dependency of the
+  module.
+- **Importing CSV, JSON or XML needs no Arrow library.** `RowsCSV`, `RowsJSON` and `RowsXML` add a table's rows from a
+  whole document in memory (CSV is RFC 4180, with a header row; JSON is spec 10.1 — an array, JSON Lines or one object;
+  XML is spec 10.3). `RowsCSVFile`, `RowsJSONFile` and `RowsXMLFile` read the same from a file on disk a block at a
+  time, so a document of any size is never held in memory at once (section 27.11).
+- **Stored files.** `writer.File(fileJSON, data)` stores a file in the file (section 19); `fileJSON` is
+  `{"path","type","groups","actions","lock",…}` and `data` its bytes. Call it any time before `Finish`.
+- **Change files.** A key holder who may not write the file sends changes back: `reader.WriteChanges(changesJSON,
+  …)` on an open reader makes a change file (`{"update":[…],"add":[…],"delete":[…]}`), and the owner applies it with
+  `jazmin.ApplyChanges(path, change, ApplyOptions{…})`, which reports `{Sender, FileChanged, Updated, Added, Deleted,
+  Conflicts, Refused}` (section 23.6). A file shared with access keys seals the change file with the open access key;
+  a key- or password-file takes its key or password.
+- **Compacting.** `jazmin.Compact(path, key, password, optionsJSON)` writes a file again in full (spec 11.1): the rows
+  appends deleted or replaced are dropped, old versions go, and each index becomes one piece again. It reports the
+  tables and the size before and after.
+- **Rotating keys.** `jazmin.RotateKey(path, key, password, newKey, newPassword, optionsJSON)` rewrites a file under a
+  new key or password — only the new one opens the result — and returns the new file's size. `jazmin.RotateOwnerKey(path,
+  ownerKey, newOwnerKey)` gives a file shared with access keys a new owner key and a new access key for every surviving
+  grant, returning the new secrets (the only record of them: hand each person their new key).
+- **Generating secrets.** `GenerateKey`, `GenerateAccessKey`, `GenerateUnlockToken` and `GenerateFileUnlockToken` make
+  the keys and tokens a write needs.
+- **Secrets never go in JSON.** A grant's `key` and `unlockToken`, and a lock's `password` and `unlockToken`, hold the
+  *name* a secret was given in `WriteOptions.Secrets` (a `map[string]string`); the C library copies the values as the
+  writer is made. This keeps keys and passwords out of the options text.
+- **Errors are typed, and close a writer when you are done.** Calls return a `*jazmin.Error` (match a kind with
+  `errors.Is`, section 30); after an error from a row-import call the writer takes nothing more, so `Close` it. `Close`
+  is safe to call more than once, and a finalizer frees a writer dropped without it.
+
+A runnable tour is [go/examples/writing](../go/examples/writing/main.go). The module passes both writing levels of the
+shared conformance suite — `write` (a file written then read back and checked) and `sequences` (holds, change files,
+applies, appends and updates, with masks, locks and grants) — proved the same way as the other bindings.
