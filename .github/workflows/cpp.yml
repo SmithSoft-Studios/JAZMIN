@@ -314,3 +314,4 @@ jobs:
           ./write "$RUNNER_TEMP/arrow.jzm"
           ./read "$RUNNER_TEMP/arrow.jzm" | tee out.txt
           grep -q '^rows=3 za=2 first=1,Ann,ZA' out.txt
+          grep -qE '^stream batches=[0-9]+ rows=3$' out.txt

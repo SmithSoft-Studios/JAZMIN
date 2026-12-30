@@ -3,8 +3,9 @@
 //
 // jazmin.hpp needs no Arrow library: rows cross the C interface as Arrow IPC *stream* bytes, and a program may encode
 // or decode them however it likes. This header is for a program that already uses Apache Arrow C++ and would rather
-// hand jazmin an arrow::Table and get one back. Include it in addition to jazmin.hpp, and link Arrow C++ (the CMake
-// target jazmin::arrow, or `pkg-config --libs arrow`). See docs/design/cpp.md, decision 6.
+// hand jazmin an arrow::Table and get one back, or read a query a record batch at a time (record_batch_reader, which
+// decodes the stream as it arrives and holds no more than a batch). Include it in addition to jazmin.hpp, and link
+// Arrow C++ (the CMake target jazmin::arrow, or `pkg-config --libs arrow`). See docs/design/cpp.md, decision 6.
 //
 // The bytes are an Arrow IPC stream, not Arrow's C data interface, so the reader is arrow::ipc::RecordBatchStreamReader
 // (not ImportRecordBatchReader). Errors follow jazmin.hpp: a throwing form and an error_info& form, and under
@@ -19,8 +20,10 @@
 #include <arrow/io/api.h>
 #include <arrow/ipc/api.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -40,6 +43,76 @@ inline bool take_arrow(const ::arrow::Status& status, error_info& err) {
     err.assign(kind::internal, "arrow: " + status.ToString());
     return false;
 }
+
+// An arrow::io::InputStream that pulls a jazmin query stream piece by piece, so a RecordBatchStreamReader decodes the
+// batches as they arrive and the whole result need not be held in memory at once. It borrows the jazmin::stream, which
+// must outlive the Arrow reader built on it. Sequential only (JAZMIN gives an IPC stream, never a seekable file).
+class stream_input : public ::arrow::io::InputStream {
+public:
+    explicit stream_input(stream& source) : source_(&source) {}
+
+    ::arrow::Status Close() override {
+        closed_ = true;
+        return ::arrow::Status::OK();
+    }
+    bool closed() const override { return closed_; }
+    ::arrow::Result<std::int64_t> Tell() const override { return position_; }
+
+    ::arrow::Result<std::int64_t> Read(std::int64_t nbytes, void* out) override {
+        std::uint8_t* dst = static_cast<std::uint8_t*>(out);
+        std::int64_t copied = 0;
+        while (copied < nbytes) {
+            if (offset_ >= piece_.size()) {
+                if (done_) {
+                    break;  // the stream's end mark was seen; nothing more to read
+                }
+                error_info err;
+                piece_ = source_->next(err);
+                if (err) {
+                    return ::arrow::Status::IOError("jazmin: " + err.message());
+                }
+                offset_ = 0;
+                if (piece_.empty()) {
+                    done_ = true;
+                    break;
+                }
+            }
+            const std::int64_t available = static_cast<std::int64_t>(piece_.size() - offset_);
+            const std::int64_t take = std::min(nbytes - copied, available);
+            std::memcpy(dst + copied, piece_.data() + offset_, static_cast<std::size_t>(take));
+            offset_ += static_cast<std::size_t>(take);
+            copied += take;
+        }
+        position_ += copied;
+        return copied;
+    }
+
+    ::arrow::Result<std::shared_ptr<::arrow::Buffer>> Read(std::int64_t nbytes) override {
+        ::arrow::Result<std::unique_ptr<::arrow::ResizableBuffer>> allocated =
+            ::arrow::AllocateResizableBuffer(nbytes);
+        if (!allocated.ok()) {
+            return allocated.status();
+        }
+        std::shared_ptr<::arrow::ResizableBuffer> buffer = *std::move(allocated);
+        ::arrow::Result<std::int64_t> got = Read(nbytes, buffer->mutable_data());
+        if (!got.ok()) {
+            return got.status();
+        }
+        const ::arrow::Status resized = buffer->Resize(*got, /*shrink_to_fit=*/false);
+        if (!resized.ok()) {
+            return resized;
+        }
+        return buffer;
+    }
+
+private:
+    stream* source_;
+    jazmin::buffer piece_;
+    std::size_t offset_ = 0;
+    std::int64_t position_ = 0;
+    bool done_ = false;
+    bool closed_ = false;
+};
 
 }  // namespace detail
 
@@ -114,14 +187,32 @@ inline std::shared_ptr<::arrow::Table> read_table(const std::vector<std::uint8_t
     return read_table(ipc.data(), ipc.size(), err);
 }
 
-// Drains a query stream and decodes it into an Arrow table. The whole result is held in memory; for a large result,
-// read the stream a piece at a time through jazmin.hpp instead.
+// A streaming reader over a query's rows: it decodes record batches as they arrive from the jazmin stream, so the
+// whole result is not held in memory at once. The jazmin::stream given must outlive the returned reader (the reader
+// reads from it on demand).
+inline std::shared_ptr<::arrow::RecordBatchReader> record_batch_reader(stream& source, error_info& err) {
+    err.clear();
+    std::shared_ptr<detail::stream_input> input = std::make_shared<detail::stream_input>(source);
+    ::arrow::Result<std::shared_ptr<::arrow::ipc::RecordBatchStreamReader>> reader =
+        ::arrow::ipc::RecordBatchStreamReader::Open(input);
+    if (!detail::take_arrow(reader.status(), err)) {
+        return nullptr;
+    }
+    return *reader;
+}
+
+// Decodes a whole query stream into an Arrow table, reading its batches as they arrive (no second copy of the raw
+// bytes). The table still holds every row; for a result too large to hold, iterate record_batch_reader instead.
 inline std::shared_ptr<::arrow::Table> read_table(stream& source, error_info& err) {
-    std::vector<std::uint8_t> ipc = source.read_all(err);
+    std::shared_ptr<::arrow::RecordBatchReader> reader = record_batch_reader(source, err);
     if (err) {
         return nullptr;
     }
-    return read_table(ipc, err);
+    ::arrow::Result<std::shared_ptr<::arrow::Table>> table = reader->ToTable();
+    if (!detail::take_arrow(table.status(), err)) {
+        return nullptr;
+    }
+    return *table;
 }
 
 #if !defined(JAZMIN_NO_EXCEPTIONS)
@@ -140,6 +231,9 @@ inline std::shared_ptr<::arrow::Table> read_table(const std::uint8_t* data, std:
 }
 inline std::shared_ptr<::arrow::Table> read_table(const std::vector<std::uint8_t>& ipc) {
     return jazmin::detail::checked([&](error_info& e) { return read_table(ipc, e); });
+}
+inline std::shared_ptr<::arrow::RecordBatchReader> record_batch_reader(stream& source) {
+    return jazmin::detail::checked([&](error_info& e) { return record_batch_reader(source, e); });
 }
 inline std::shared_ptr<::arrow::Table> read_table(stream& source) {
     return jazmin::detail::checked([&](error_info& e) { return read_table(source, e); });

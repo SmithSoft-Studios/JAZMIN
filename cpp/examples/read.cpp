@@ -42,6 +42,26 @@ int main(int argc, char** argv) {
 
         std::cout << "rows=" << table->num_rows() << " za=" << za << " first=" << id->Value(0) << ","
                   << name->GetString(0) << "," << first_country->GetString(0) << "\n";
+
+        // Streaming: read the same rows again a record batch at a time, without decoding the whole table at once.
+        jazmin::stream again = reader.query(jazmin::query());
+        std::shared_ptr<arrow::RecordBatchReader> batches = jazmin::arrow::record_batch_reader(again);
+        int batch_count = 0;
+        int64_t streamed = 0;
+        std::shared_ptr<arrow::RecordBatch> batch;
+        while (true) {
+            arrow::Status status = batches->ReadNext(&batch);
+            if (!status.ok()) {
+                std::cerr << "stream: " << status.ToString() << "\n";
+                return 1;
+            }
+            if (!batch) {
+                break;
+            }
+            ++batch_count;
+            streamed += batch->num_rows();
+        }
+        std::cout << "stream batches=" << batch_count << " rows=" << streamed << "\n";
         return 0;
     } catch (const jazmin::error& e) {
         std::cerr << "jazmin error (" << static_cast<int>(e.code()) << "): " << e.what() << "\n";
