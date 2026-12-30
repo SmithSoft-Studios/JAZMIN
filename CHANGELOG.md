@@ -7,6 +7,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
+  `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
+  so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /
+  `OpenBytes` with `WithKey` / `WithPassword` / `WithUnlockToken` / `WithOpenOptions`, `Describe` and `DescribeJSON`
+  (the file, files, locks, masked, access, package and shapes views), `Count` / `CountTable` / `CountWhere`, `Query`
+  (rows as an Apache Arrow IPC stream) and `GetRow`, `Export` (a shape to JSON or XML), `ReadFile` (a stored file,
+  whole or a byte range), `Unlock`, `Verify`, and the `Query` builder (`Table` / `FilterJSON` / `Select` / `Offset` /
+  `Limit` / `Reverse` / `MaskedAsOne` / `Reveal`). Typed, sentinel-backed errors (`ErrKey`, `ErrFileLocked`, …). The
+  library's only dependency is purego; a conformance runner in a separate sub-module (so Apache Arrow for Go stays out
+  of the library) passes **every reading level of the shared suite** — plain, query, encrypted, shared, files, signed
+  and merged. CI builds and tests it on Linux, macOS and Windows. **New binding over the existing C interface — no
+  format or crypto change.** Writing and packaging (an embedded library per system) come in later steps. See
+  `docs/design/go.md`.
 - **Core, Python, C and Java: a table's rows as a JSON Schema in one call (`Table::json_schema()` (Rust core),
   `reader.json_schema()` (Python), `jazmin_json_schema(reader, table, out, error)` (C), `JazminReader.jsonSchema(table)`
   (Java)).** Ports Part 1 of J-8 from the JS/.NET reference to the four remaining surfaces: a JSON Schema (draft

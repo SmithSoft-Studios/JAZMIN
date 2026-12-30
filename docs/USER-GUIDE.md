@@ -14,7 +14,8 @@ in a JSON array, a CSV file or a database export. A JAZMIN file is:
 
 Libraries are available for **JavaScript/TypeScript (Node.js)** and **.NET**.
 They read and write exactly the same files. A **Python** package reads and writes them ([section 27](#27-python-guide)),
-and so does a **Java** library ([section 29](#29-java-reading-and-writing)).
+and so does a **Java** library ([section 29](#29-java-reading-and-writing)). A **Go** module reads them
+([section 30](#30-go-reading); writing comes later).
 
 > Every example in this guide is taken from code that runs:
 > [js/examples/quickstart.mjs](../js/examples/quickstart.mjs),
@@ -55,6 +56,7 @@ and so does a **Java** library ([section 29](#29-java-reading-and-writing)).
 27. [Python guide](#27-python-guide)
 28. [Reading from C](#28-reading-from-c)
 29. [Java: reading and writing](#29-java-reading-and-writing)
+30. [Go: reading](#30-go-reading)
 
 ---
 
@@ -8354,3 +8356,84 @@ CompactResult done = Jazmin.compact(path, new CompactOptions().key(ownerKey).com
   `regroup`).
 
 A runnable tour of the key service is [java/examples/KeyService.java](../java/examples/KeyService.java).
+
+## 30. Go: reading
+
+The repository has a Go module, [go/](../go/README.md), that reads JAZMIN files by calling the C library of section 28.
+It is **pure Go**: it loads the C library with [purego](https://github.com/ebitengine/purego), so it builds with
+`CGO_ENABLED=0` and needs no C toolchain. It reads what the C interface reads — rows, filters, export shapes, stored
+files, locks, masked columns and publisher signatures — so Go reads exactly the files JavaScript, .NET, Python, C and
+Java read. It needs **Go 1.21 or later** and its only dependency is purego.
+
+> **Work in progress.** This first step is reading. Writing, and an embedded C library per system (so no
+> `JAZMIN_LIBRARY` is needed), come in later steps. The module is not published yet: `go get go.smithsoft.co.za/jazmin`
+> will work once it is tagged. For now use it from the repository, and name the C library (built from
+> [rust/jazmin-c](../rust/jazmin-c/README.md)) with the `JAZMIN_LIBRARY` environment variable.
+
+```go
+import (
+    "errors"
+
+    "github.com/apache/arrow-go/v18/arrow/ipc"
+    "github.com/apache/arrow-go/v18/arrow/memory"
+
+    jazmin "go.smithsoft.co.za/jazmin"
+)
+
+reader, err := jazmin.Open("people.jzm", jazmin.WithKey("jzk1-..."))
+if err != nil {
+    if errors.Is(err, jazmin.ErrKey) { /* the wrong key or password */ }
+    return err
+}
+defer reader.Close()
+
+file, _ := reader.Describe()                                  // tables, columns, row counts, indexes
+n, _ := reader.CountWhere(jazmin.NewQuery().FilterJSON(`{"country": "ZA"}`))
+rows10, _ := reader.Export("", `{"$rows": {"id": "id", "name": "name"}, "$limit": 10}`, "")   // JSON text
+
+stream, _ := reader.Query(jazmin.NewQuery().FilterJSON(`{"country": "ZA"}`).Select("id", "name"))
+defer stream.Close()
+arrow, _ := ipc.NewReader(stream, ipc.WithAllocator(memory.DefaultAllocator))   // a record batch at a time
+defer arrow.Release()
+for arrow.Next() {
+    record := arrow.Record()                                  // its columns, for your code
+    _ = record
+}
+
+page, _ := reader.ReadFile("index.html", 0, jazmin.ReadWhole) // a stored file (section 19)
+```
+
+- **Rows come as an Arrow IPC stream.** `reader.Query(q)` returns a `*RowStream`, which is an `io.Reader`, so hand it
+  straight to [Apache Arrow for Go](https://github.com/apache/arrow-go)'s `ipc.NewReader`: it decodes a record batch at
+  a time and never holds the whole stream in memory. Apache Arrow for Go is a choice of your program, not a dependency
+  of the module (the module pulls in purego alone). For rows without an Arrow library, `Export` gives them as JSON or
+  XML text in the shape you ask for (section 21).
+- **The `Query` builder** sets what a query reads: `Table`, `FilterJSON` (the filters of section 8, as JSON text),
+  `Select`, `Offset`, `Limit` and `Reverse`. For a masked column (section 15.7), `MaskedAsOne` gives it as one column,
+  as viewers show it, and `Reveal` (false, or a list of column names) keeps what the mask shows when the lock is open.
+  `jazmin.ArrowColumns(stream)` reads a stream's columns (name and JAZMIN type) without decoding its rows, which the
+  merged view needs.
+- **`reader.GetRow(table, row)`** reads one row by its **stored** index as a one-row Arrow IPC stream, and errors on a
+  deleted or out-of-range row. (A windowed, logical read of live rows — .NET's `GetRows` — is not in this step yet.)
+- **`reader.ReadFile(path, start, end)`** reads a stored file, whole (`start` 0, `end` `jazmin.ReadWhole`, which also
+  checks it against its SHA-256) or a byte range. A streaming `OpenFile` is not in this step yet.
+- **`reader.Describe()`** returns the file's typed description (tables, columns, metadata, encryption). For the other
+  views, `reader.DescribeJSON(what)` gives the raw JSON of `"file"`, `"files"`, `"locks"`, `"masked"`, `"access"`,
+  `"package"` or `"shapes"` — the same JSON every binding returns.
+- **`reader.Unlock(lock, password, unlockToken)`** opens a lock for as long as the reader is open; its stored files can
+  then be read and its masked columns become columns of their tables. Pass `""` for a password or token that does not
+  apply.
+- **`reader.Verify()`** reads and checks every part of the file, returning the check's facts; a changed or damaged file
+  is `ErrFormat`.
+- **Keys, passwords and unlock tokens go in options** (`WithKey`, `WithPassword`, `WithUnlockToken`), never in JSON.
+  `WithOpenOptions(json)` passes the C interface's open options (for example `{"now": 1766232000000}`).
+- **Errors are typed.** Every call returns a `*jazmin.Error` whose `Code` is the C status; match a kind with
+  `errors.Is` against the sentinels `jazmin.ErrFormat`, `ErrKey`, `ErrUnlockRequired`, `ErrAccessExpired`,
+  `ErrFileLocked`, `ErrValidation`, `ErrUnsupported`, `ErrIO` and `ErrInternal`.
+- **Close a reader when you are done.** `Close` is safe to call more than once, and a finalizer frees a reader that is
+  dropped without it; one reader may be read from several goroutines. Open a file from a path (`Open`) or from bytes
+  already in memory (`OpenBytes`).
+
+A runnable tour is [go/examples/reading](../go/examples/reading/main.go). The module passes every reading level of the
+shared conformance suite (plain, query, encrypted, shared, files, signed and merged), proved the same way as the other
+bindings.
