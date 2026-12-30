@@ -12,9 +12,7 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -77,17 +75,14 @@ func run(args []string) error {
 	}
 	fmt.Printf("\n%d rows in the first table\n", count)
 
-	// 3) The first few rows, as an Arrow IPC stream.
+	// 3) The first few rows, as an Arrow IPC stream. The stream is an io.Reader, so hand it straight to the Arrow
+	// reader: it decodes a record batch at a time and never holds the whole stream in memory.
 	stream, err := reader.Query(jazmin.NewQuery().Limit(3))
 	if err != nil {
 		return err
 	}
 	defer stream.Close()
-	whole, err := io.ReadAll(stream)
-	if err != nil {
-		return err
-	}
-	ipcReader, err := ipc.NewReader(bytes.NewReader(whole), ipc.WithAllocator(memory.DefaultAllocator))
+	ipcReader, err := ipc.NewReader(stream, ipc.WithAllocator(memory.DefaultAllocator))
 	if err != nil {
 		return err
 	}
