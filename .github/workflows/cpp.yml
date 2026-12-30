@@ -193,3 +193,37 @@ jobs:
             cpp/bench/read_all.cpp -o cpp-read-all -L rust/target/release -ljazmin_c
           echo "### C++ — through jazmin.hpp"
           LD_LIBRARY_PATH=rust/target/release ./cpp-read-all big.jzm 7
+
+      - name: Set up the JDK
+        if: always()
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Java through the Java library (java/bench/Stream.java)
+        if: always()
+        working-directory: java
+        run: |
+          mvn -B -q package -DskipTests
+          jar=$(ls target/jazmin-*.jar | grep -vE 'sources|javadoc' | head -1)
+          echo "### Java — through the Java library (same workload, the C library of this repository)"
+          java --enable-native-access=ALL-UNNAMED \
+            -Djazmin.library="$GITHUB_WORKSPACE/rust/target/release/libjazmin_c.so" \
+            -cp "$jar" bench/Stream.java ../big.jzm 7
+
+      - name: Set up Python
+        if: always()
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python through the Python library (python/bench/read_all.py)
+        if: always()
+        working-directory: python
+        run: |
+          pip install --quiet .
+          echo "### Python — through the Python library: reads every row as a dict, so it materialises every value"
+          echo "    (a heavier workload than the stream drain above, not the same measurement)."
+          python bench/read_all.py ../big.jzm

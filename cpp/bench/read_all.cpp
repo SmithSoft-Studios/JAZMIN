@@ -2,7 +2,7 @@
 // file and reads its first table as an Arrow stream, a piece at a time, keeping none. The same workload in every
 // language, so the figures compare. The key is taken from JAZMIN_KEY.
 //
-//   c++ -O2 -std=c++17 -I ../include -I ../../rust/jazmin-c/include read_all.cpp -o read_all \
+//   c++ -O2 -std=c++17 -I ../include -I ../../rust/jazmin-c/include read_all.cpp -o read_all
 //       -L ../../rust/target/release -ljazmin_c
 //   LD_LIBRARY_PATH=../../rust/target/release ./read_all <file.jzm> [times]
 //
