@@ -8607,6 +8607,7 @@ jazmin::writer writer = jazmin::create("people.jzm", options);
 // Rows with no Arrow library — a whole CSV document (its header names the columns):
 std::string csv = "id,name\n1,Ann\n2,Bo\n";
 writer.csv(nullptr, "insert", reinterpret_cast<const std::uint8_t*>(csv.data()), csv.size(), nullptr);
+writer.csv(nullptr, "insert", nullptr, 0, nullptr);   // an empty piece ends the CSV text
 // Or rows as an Arrow IPC stream (the reverse of reading), a piece at a time:
 //   writer.rows(nullptr, "insert", arrow_bytes.data(), arrow_bytes.size());
 
@@ -8621,9 +8622,10 @@ std::string done = writer.finish();   // [{"table":"","rowCount":2,"inserted":2,
   `finish()` or the writer is let go.
 - **Rows.** `writer.rows(table, how, data, len)` takes a piece of an Arrow IPC stream (cut anywhere); `how` is
   `"insert"`, or `"upsert"` (an append or update only) to replace rows matching `keyColumns`. `writer.csv`,
-  `writer.json` and `writer.xml` import a whole CSV/JSON/XML document with no Arrow library — the CSV and XML/JSON ones
-  can also stream from a file on disk (`from_path`) so a document of any size is never held whole. `writer.file` stores
-  a file (section 19) in the file.
+  `writer.json` and `writer.xml` import a CSV/JSON/XML document with no Arrow library: give it in one call or cut into
+  pieces, then an empty piece (data null, length 0) to end the text. The JSON and XML ones can also stream from a file
+  on disk (`from_path`) so a document of any size is never held whole. `writer.file` stores a file (section 19) in the
+  file.
 - **Change files.** A key holder who may not write the file calls `reader.write_changes(changes_json, key, password)`
   on an open reader to make a sealed change file; the owner applies it with `jazmin::apply_changes(path, change, len,
   key, password, options_json)`, which returns `{"sender","fileChanged","updated","added","deleted","conflicts","refused"}`

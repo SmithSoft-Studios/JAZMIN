@@ -27,7 +27,8 @@ int main(int argc, char** argv) {
         jazmin::writer writer = jazmin::create(path.c_str(), options);
         const std::string csv = "id,name,country\n1,Ann,ZA\n2,Bo,ZA\n3,Cy,GB\n";
         writer.csv(nullptr, "insert", reinterpret_cast<const std::uint8_t*>(csv.data()), csv.size(), nullptr);
-        const std::string wrote = writer.finish();  // [{"table":"","rowCount":3,"inserted":3,...}]
+        writer.csv(nullptr, "insert", nullptr, 0, nullptr);  // an empty piece ends the CSV text
+        const std::string wrote = writer.finish();           // [{"table":"","rowCount":3,"inserted":3,...}]
         std::printf("1. wrote %s -> %s\n", path.c_str(), wrote.c_str());
 
         // 2. Open it (RAII: the reader frees itself) and describe it: tables, columns, row counts, indexes, encryption.
