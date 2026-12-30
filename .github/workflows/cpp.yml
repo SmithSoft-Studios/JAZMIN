@@ -227,3 +227,22 @@ jobs:
           echo "### Python — through the Python library: reads every row as a dict, so it materialises every value"
           echo "    (a heavier workload than the stream drain above, not the same measurement)."
           python bench/read_all.py ../big.jzm
+
+  # The worked example of docs/USER-GUIDE.md section 32: it writes a file and reads it back through jazmin.hpp, with no
+  # Arrow library, the same source a user would compile. Building and running it proves the tour stays correct.
+  example:
+    name: Example (quickstart)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Build and run cpp/examples/quickstart.cpp
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I cpp/include -I rust/jazmin-c/include \
+            cpp/examples/quickstart.cpp -o quickstart -L rust/target/release -ljazmin_c
+          LD_LIBRARY_PATH=rust/target/release ./quickstart "$RUNNER_TEMP/people.jzm" | tee out.txt
+          grep -q '^3. 3 rows, 2 in ZA' out.txt

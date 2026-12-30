@@ -8536,3 +8536,111 @@ written, err := writer.Finish()     // written.Tables: [{Table, RowCount, Insert
 A runnable tour is [go/examples/writing](../go/examples/writing/main.go). The module passes both writing levels of the
 shared conformance suite — `write` (a file written then read back and checked) and `sequences` (holds, change files,
 applies, appends and updates, with masks, locks and grants) — proved the same way as the other bindings.
+
+## 32. C++: reading and writing
+
+The repository has a **header-only C++ wrapper** of the C library of section 28, [cpp/include/jazmin.hpp](../cpp/include/jazmin.hpp).
+Include that one header (and `jazmin.h` beside it), link the C library, and you read and write JAZMIN files through
+RAII C++ types — so C++ reads and writes exactly what JavaScript, .NET, Python, C, Java and Go do. It needs **C++17**
+and nothing else; it knows nothing of the format itself (every byte is the C library's).
+
+> **Work in progress.** Reading, writing and packaging are here and pass the shared conformance suite. The header ships
+> in the C library's release archive for each system (section 28), which carries `jazmin.h`, `jazmin.hpp` and the
+> library together; `find_package(jazmin)` then gives the targets to link. From a checkout of the repository, build the
+> C library from [rust/jazmin-c](../rust/jazmin-c/README.md), add `cpp/include` and `rust/jazmin-c/include` to the
+> include path, and link the built library. Apache Arrow support (rows straight to `arrow::Table`) is a separate
+> optional header, `jazmin_arrow.hpp`, still to come; the wrapper itself needs no Arrow library.
+
+```cpp
+#include <jazmin.hpp>
+
+jazmin::reader reader = jazmin::open("people.jzm", jazmin::open_options().key(jazmin::secret("jzk1-...")));
+
+std::string file = reader.describe_json("file");                 // tables, columns, row counts, indexes (JSON)
+std::uint64_t za = reader.count(jazmin::query().filter(R"({"country": "ZA"})"));
+std::string rows = reader.export_shape(nullptr,                  // rows as JSON text, in the shape you ask for
+    R"({"$rows": {"id": "id", "name": "name"}, "$limit": 10})");
+
+jazmin::stream stream = reader.query(jazmin::query().filter(R"({"country": "ZA"})").select({"id", "name"}));
+std::vector<std::uint8_t> arrow = stream.read_all();             // the rows as an Arrow IPC stream, to decode
+
+jazmin::buffer page = reader.read_file("index.html", 0);         // a stored file (section 19), whole
+```
+
+- **Open** a file from a path (`jazmin::open(path, open_options)`) or from bytes already in memory
+  (`jazmin::open(data, size, open_options)`). The reader frees itself (RAII); `close()` lets it go sooner, and a
+  moved-from or closed reader throws rather than crash.
+- **Rows come as an Arrow IPC stream.** `reader.query(q)` returns a `jazmin::stream`; `next()` gives it a piece at a
+  time (the schema, then a batch each call, then an empty buffer at the end) and `read_all()` gathers it whole. Decode
+  it with any Arrow library — the coming `jazmin_arrow.hpp` wraps this as Apache Arrow C++ record batches. For rows with
+  no Arrow library at all, `export_shape(table, shape_json, options)` gives them as JSON or XML text in the shape you
+  ask for (section 21), and `export_csv(query, csv_options)` as a CSV stream.
+- **The `jazmin::query` builder** sets what a query reads: `table`, `filter` (the filters of section 8, as JSON text),
+  `select`, `offset`, `limit` and `reverse`. `get_row(table, row)` reads one row by its **stored** index as a one-row
+  stream.
+- **`describe_json(what)`** returns the raw JSON of `"file"`, `"files"`, `"locks"`, `"masked"`, `"access"`, `"package"`
+  or `"shapes"` — the same JSON every binding returns. `unlock`, `verify`, `read_file`/`open_file`, `changed` and
+  `refresh` are the rest of the reading surface, each as the C interface documents it.
+- **Keys, passwords and unlock tokens go in options**, never in JSON: `open_options().key(secret).password(secret).unlock_token(secret)`,
+  and `now(ms)` / `no_access_state()` for the C interface's open options. A `jazmin::secret` holds the text.
+- **Errors are C++ exceptions by default** — a class per C status (`jazmin::format_error`, `key_error`,
+  `unlock_required_error`, `access_expired_error`, `file_locked_error`, `validation_error`, `unsupported_error`,
+  `io_error`), all deriving `jazmin::error` (`what()` is the library's message). Every call also has a `noexcept`
+  overload taking an `error_info&` for code built with `-fno-exceptions`; define `JAZMIN_NO_EXCEPTIONS` and only those
+  are declared. There is a `std::error_category` for the status codes too.
+
+Writing takes the same route: `jazmin::create` (a new file), `jazmin::append` (rows after the file's last version) or
+`jazmin::update` (the file written again, with changes) make a `jazmin::writer`. You give it rows — an Arrow IPC
+stream, or a whole CSV, JSON or XML document — and stored files, then `finish()` does the work and returns what it did.
+Nothing is at the path until `finish()`; a writer let go before `finish()` leaves the file as it was.
+
+```cpp
+#include <jazmin.hpp>
+
+std::string key = jazmin::generate("key");                       // a new file key ("jzk1-…"); keep it
+
+jazmin::write_options options;
+options.key(jazmin::secret(key));                                // omit for a plain file; .password(...) for a password
+options.options(R"({"columns": [{"name": "id", "type": "int"}, {"name": "name", "type": "string"}]})");
+jazmin::writer writer = jazmin::create("people.jzm", options);
+
+// Rows with no Arrow library — a whole CSV document (its header names the columns):
+std::string csv = "id,name\n1,Ann\n2,Bo\n";
+writer.csv(nullptr, "insert", reinterpret_cast<const std::uint8_t*>(csv.data()), csv.size(), nullptr);
+// Or rows as an Arrow IPC stream (the reverse of reading), a piece at a time:
+//   writer.rows(nullptr, "insert", arrow_bytes.data(), arrow_bytes.size());
+
+std::string done = writer.finish();   // [{"table":"","rowCount":2,"inserted":2,...}] as JSON text
+```
+
+- **`create`, `append`, `update`** all return a `jazmin::writer` and take `jazmin::write_options`: `key(secret)` or
+  `password(secret)` to encrypt (or to open, for an append or update), `options(json)` for everything the C interface
+  documents for that kind of write (a new file's `columns`/`tables`, `metadata`, `codec`, `chunkRows`, `sortedBy`,
+  `access` and its grants, `locks`; an append's or update's `table`, `keyColumns`, `delete`, `grants`, `revoke` and the
+  tables' changes — sections 22 and 23), and `with_secrets(secrets)`. An append or update holds the file's lock until
+  `finish()` or the writer is let go.
+- **Rows.** `writer.rows(table, how, data, len)` takes a piece of an Arrow IPC stream (cut anywhere); `how` is
+  `"insert"`, or `"upsert"` (an append or update only) to replace rows matching `keyColumns`. `writer.csv`,
+  `writer.json` and `writer.xml` import a whole CSV/JSON/XML document with no Arrow library — the CSV and XML/JSON ones
+  can also stream from a file on disk (`from_path`) so a document of any size is never held whole. `writer.file` stores
+  a file (section 19) in the file.
+- **Change files.** A key holder who may not write the file calls `reader.write_changes(changes_json, key, password)`
+  on an open reader to make a sealed change file; the owner applies it with `jazmin::apply_changes(path, change, len,
+  key, password, options_json)`, which returns `{"sender","fileChanged","updated","added","deleted","conflicts","refused"}`
+  (section 23.6).
+- **Compacting and rotating.** `jazmin::compact(path, key, password, options_json)` writes a file again in full (spec
+  11.1). `jazmin::rotate_key(path, key, password, new_key, new_password, options_json)` rewrites it under a new key or
+  password; `jazmin::rotate_owner_key(path, owner_key, new_owner_key, made)` gives a shared file a new owner key and a
+  fresh access key for every surviving grant, putting the new secrets in a `jazmin::secrets` (`made.get(name)`) — the
+  only record of them.
+- **Secrets never go in JSON.** A grant's `key`/`unlockToken` and a lock's `password`/`unlockToken` hold the *name* a
+  secret was given in a `jazmin::secrets` set (`set(name, jazmin::secret(value))`), passed with `write_options.with_secrets`;
+  the C library copies the values as the writer is made. `jazmin::generate("key" | "accessKey" | "unlockToken" |
+  "fileUnlockToken", owner_key)` makes the keys and tokens a write needs.
+- **Close a writer when you are done.** After an error from a row-import call the writer takes nothing more; let it go
+  (or `close()` it) to give the file up. `finish()` leaves the writer to be freed once, by its destructor.
+
+A runnable tour is [cpp/examples/quickstart.cpp](../cpp/examples/quickstart.cpp) (it writes a file and reads it back
+with no Arrow library). The wrapper passes every reading and writing level of the shared conformance suite — plain,
+query, encrypted, shared, merged, files and signed, and `write`, `sequences`, the CSV vectors, key rotation and
+compaction — proved the same way as the other bindings, and clean under AddressSanitizer and UndefinedBehaviorSanitizer.
