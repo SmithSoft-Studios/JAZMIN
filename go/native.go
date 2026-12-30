@@ -56,10 +56,19 @@ type native struct {
 	updateFile   func(path, key, password *byte, secrets uintptr, options *byte, out *uintptr, errOut *uintptr) int32
 	writerRows   func(writer uintptr, table, how *byte, data []byte, length uint64, errOut *uintptr) int32
 	writerFile   func(writer uintptr, fileJSON *byte, data []byte, length uint64, fromPath *byte, errOut *uintptr) int32
+	writerCSV    func(writer uintptr, table, how *byte, data []byte, length uint64, options *byte, errOut *uintptr) int32
+	writerJSON   func(writer uintptr, table, how, fromPath *byte, data []byte, length uint64, errOut *uintptr) int32
+	writerXML    func(writer uintptr, table, how, fromPath *byte, data []byte, length uint64, errOut *uintptr) int32
 	writerFinish func(writer uintptr, out *cBuffer, errOut *uintptr) int32
 	writerFree   func(writer uintptr)
 	writeChanges func(reader uintptr, changesJSON, key, password *byte, out *cBuffer, errOut *uintptr) int32
 	applyChanges func(path *byte, change []byte, length uint64, key, password, options *byte, out *cBuffer, errOut *uintptr) int32
+
+	generate       func(what, ownerKey *byte, out *cBuffer, errOut *uintptr) int32
+	secretsGet     func(secrets uintptr, name *byte, out *cBuffer, errOut *uintptr) int32
+	compact        func(path, key, password, options *byte, out *cBuffer, errOut *uintptr) int32
+	rotateKey      func(path, key, password, newKey, newPassword, options *byte, out *cBuffer, errOut *uintptr) int32
+	rotateOwnerKey func(path, ownerKey, newOwnerKey *byte, made uintptr, out *cBuffer, errOut *uintptr) int32
 }
 
 var (
@@ -122,10 +131,18 @@ func load() (*native, error) {
 	purego.RegisterLibFunc(&n.updateFile, handle, "jazmin_update")
 	purego.RegisterLibFunc(&n.writerRows, handle, "jazmin_writer_rows")
 	purego.RegisterLibFunc(&n.writerFile, handle, "jazmin_writer_file")
+	purego.RegisterLibFunc(&n.writerCSV, handle, "jazmin_writer_csv")
+	purego.RegisterLibFunc(&n.writerJSON, handle, "jazmin_writer_json")
+	purego.RegisterLibFunc(&n.writerXML, handle, "jazmin_writer_xml")
 	purego.RegisterLibFunc(&n.writerFinish, handle, "jazmin_writer_finish")
 	purego.RegisterLibFunc(&n.writerFree, handle, "jazmin_writer_free")
 	purego.RegisterLibFunc(&n.writeChanges, handle, "jazmin_write_changes")
 	purego.RegisterLibFunc(&n.applyChanges, handle, "jazmin_apply_changes")
+	purego.RegisterLibFunc(&n.generate, handle, "jazmin_generate")
+	purego.RegisterLibFunc(&n.secretsGet, handle, "jazmin_secrets_get")
+	purego.RegisterLibFunc(&n.compact, handle, "jazmin_compact")
+	purego.RegisterLibFunc(&n.rotateKey, handle, "jazmin_rotate_key")
+	purego.RegisterLibFunc(&n.rotateOwnerKey, handle, "jazmin_rotate_owner_key")
 	return n, nil
 }
 

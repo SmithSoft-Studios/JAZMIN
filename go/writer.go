@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"runtime"
 )
 
@@ -155,6 +157,104 @@ func (w *Writer) File(fileJSON string, data []byte) error {
 	cs.keepAlive()
 	runtime.KeepAlive(data)
 	return w.n.check(status, errPtr)
+}
+
+// csvChunk is one piece of CSV given to the writer; nil data (len 0) ends the text.
+func (w *Writer) csvChunk(table, how string, data []byte, optionsJSON string) error {
+	cs := &cstrings{}
+	var errPtr uintptr
+	status := w.n.writerCSV(w.handle, cs.opt(table, table != ""), cs.str(how), data, uint64(len(data)), cs.opt(optionsJSON, optionsJSON != ""), &errPtr)
+	cs.keepAlive()
+	runtime.KeepAlive(data)
+	return w.n.check(status, errPtr)
+}
+
+// RowsCSV adds the rows of a whole CSV document (RFC 4180, UTF-8) to a table (Insert, or in an append or an update
+// Upsert), the same as Rows does for Arrow data. table "" means the first, or the only, table. The first record is the
+// header, naming the columns the fields are of; a column it leaves out is null. optionsJSON is "" for a comma
+// delimiter or {"delimiter":","} for another single character. List and object columns are not read from CSV. For a
+// file too large to hold in memory, use RowsCSVFile. After an error the writer takes nothing more: Close it.
+func (w *Writer) RowsCSV(table, how string, data []byte, optionsJSON string) error {
+	if w.handle == 0 {
+		return errWriterDone
+	}
+	if err := w.csvChunk(table, how, data, optionsJSON); err != nil {
+		return err
+	}
+	return w.csvChunk(table, how, nil, optionsJSON) // CSV has no end marker: a nil piece ends the text.
+}
+
+// RowsCSVFile is RowsCSV reading the CSV from the file at path, a block at a time, so a file of any size is never held
+// in memory at once.
+func (w *Writer) RowsCSVFile(table, how, path, optionsJSON string) error {
+	if w.handle == 0 {
+		return errWriterDone
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	buf := make([]byte, 64*1024)
+	for {
+		read, rerr := f.Read(buf)
+		if read > 0 {
+			if err := w.csvChunk(table, how, buf[:read], optionsJSON); err != nil {
+				return err
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	return w.csvChunk(table, how, nil, optionsJSON)
+}
+
+// rowsText is the shape of jazmin_writer_json and jazmin_writer_xml: whole bytes (data, fromPath ""), or a file to
+// stream (fromPath, data nil).
+type rowsText func(writer uintptr, table, how, fromPath *byte, data []byte, length uint64, errOut *uintptr) int32
+
+func (w *Writer) textRows(fn rowsText, table, how, fromPath string, data []byte) error {
+	if w.handle == 0 {
+		return errWriterDone
+	}
+	cs := &cstrings{}
+	var errPtr uintptr
+	status := fn(w.handle, cs.opt(table, table != ""), cs.str(how), cs.opt(fromPath, fromPath != ""), data, uint64(len(data)), &errPtr)
+	cs.keepAlive()
+	runtime.KeepAlive(data)
+	return w.n.check(status, errPtr)
+}
+
+// RowsJSON adds the rows of a whole JSON document (spec 10.1, UTF-8) to a table (Insert or Upsert): an array of
+// objects, JSON Lines, or a single object. A member is a column by its name; a member that is no column is left out,
+// and a column an object leaves out is null. For a file too large to hold in memory, use RowsJSONFile. After an error
+// the writer takes nothing more: Close it.
+func (w *Writer) RowsJSON(table, how string, data []byte) error {
+	return w.textRows(w.n.writerJSON, table, how, "", data)
+}
+
+// RowsJSONFile is RowsJSON reading the JSON from the file at path, a block at a time, so a file of any size is never
+// held in memory at once.
+func (w *Writer) RowsJSONFile(table, how, path string) error {
+	return w.textRows(w.n.writerJSON, table, how, path, nil)
+}
+
+// RowsXML adds the rows of a whole XML document (spec 10.3) to a table (Insert or Upsert): a root element with one
+// element per row, and in a row one element per value, the element's name the column it is of. A value that is no
+// column is left out, a column no row has is null, and list and object columns are not read from XML. For a file too
+// large to hold in memory, use RowsXMLFile. After an error the writer takes nothing more: Close it.
+func (w *Writer) RowsXML(table, how string, data []byte) error {
+	return w.textRows(w.n.writerXML, table, how, "", data)
+}
+
+// RowsXMLFile is RowsXML reading the XML from the file at path, a block at a time, so a file of any size is never held
+// in memory at once.
+func (w *Writer) RowsXMLFile(table, how, path string) error {
+	return w.textRows(w.n.writerXML, table, how, path, nil)
 }
 
 // Finish does the work and reports what was written. A new file is flushed to its path; an append is added to its
