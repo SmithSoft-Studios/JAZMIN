@@ -1,7 +1,9 @@
 # JAZMIN for C++
 
-Status: **design, awaiting the owner.** Nothing is built until the owner has answered decisions 1 to 8 below, as
-[java.md](java.md) was approved before the Java library and [go.md](go.md) before the Go module. Phase 3 of
+Status: **approved by the owner, 2026-12-30.** All of decisions 1 to 8 are taken as recommended below — decision 1:
+one release line, `c-v0.1.0`, the archive carrying the C library and the header together; decision 2: archives per
+system (option A), with B in the README and C later. The work begins with step 1 (the C library given out). Approved
+as [java.md](java.md) was before the Java library and [go.md](go.md) before the Go module. Phase 3 of
 [the roadmap](../ROADMAP.md) ("new languages, on a now-complete C interface: #570 Go → #572 C++ → #571 Swift"), and
 step 6 of [more-languages.md](more-languages.md) ("Go, Swift and C++ come almost free once the core has a C header").
 Issue #572. **No change to the file format, to the Rust core, to the C interface, or to any other library** — this
@@ -173,7 +175,7 @@ Each is one pull request, as for C, Java and Go. Nothing binary is committed; th
 
 ## Decisions
 
-The owner's to answer; each carries a recommendation.
+**All taken as recommended, by the owner, 2026-12-30.** Each carries its recommendation below.
 
 1. **The release line.** **A (recommended):** one line for the C library and the C++ header together, `c-v0.1.0`, the
    archive carrying both — the header is only a layer on the C library and a user takes both at once. **B:** two lines

@@ -1,0 +1,40 @@
+# jazminConfig.cmake — the CMake package for the JAZMIN C library (and, from step 2, the C++ header).
+#
+# This file is generated per system when the archive is built (.github/scripts/c-archive.sh), with the library file
+# names and the native system libraries filled in for that system. It is not built from source: it points at the
+# prebuilt library that sits beside it in the archive.
+#
+#   find_package(jazmin @JAZMIN_VERSION@ CONFIG REQUIRED)
+#   target_link_libraries(my_app PRIVATE jazmin::c)
+#
+# jazmin::c is the C library, shared by default. Define JAZMIN_STATIC before find_package for the static library; a
+# static link also needs the system libraries the Rust core uses, which this file adds from the archive it was built
+# in (never guessed: taken from `rustc --print native-static-libs`).
+
+get_filename_component(_jazmin_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+if(NOT TARGET jazmin::c)
+  if(JAZMIN_STATIC)
+    add_library(jazmin::c STATIC IMPORTED)
+    set_target_properties(jazmin::c PROPERTIES
+      IMPORTED_LOCATION "${_jazmin_prefix}/lib/@JAZMIN_STATIC@"
+      INTERFACE_INCLUDE_DIRECTORIES "${_jazmin_prefix}/include")
+    set(_jazmin_system_libs @JAZMIN_NATIVE_STATIC_LIBS@)
+    if(_jazmin_system_libs)
+      set_target_properties(jazmin::c PROPERTIES INTERFACE_LINK_LIBRARIES "${_jazmin_system_libs}")
+    endif()
+  else()
+    add_library(jazmin::c SHARED IMPORTED)
+    set_target_properties(jazmin::c PROPERTIES
+      IMPORTED_LOCATION "${_jazmin_prefix}/@JAZMIN_SHARED_DIR@/@JAZMIN_SHARED@"
+      INTERFACE_INCLUDE_DIRECTORIES "${_jazmin_prefix}/include")
+    if(WIN32)
+      set_target_properties(jazmin::c PROPERTIES IMPORTED_IMPLIB "${_jazmin_prefix}/lib/@JAZMIN_IMPLIB@")
+    endif()
+  endif()
+endif()
+
+# jazmin::jazmin (the C++ header, an interface target on jazmin::c) and jazmin::arrow are added in later steps, when
+# jazmin.hpp and jazmin_arrow.hpp are written (docs/design/cpp.md, steps 2 and 4).
+
+unset(_jazmin_prefix)

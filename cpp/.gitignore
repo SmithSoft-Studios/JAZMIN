@@ -1,0 +1,3 @@
+# Built archives and local build trees: made fresh by CI and the owner's release; never committed.
+/dist/
+/build/
