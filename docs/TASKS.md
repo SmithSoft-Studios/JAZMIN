@@ -79,7 +79,8 @@ step 2 reading (#657) passes the suite's seven reading levels through `jazmin.hp
 (C++17 and C++20, with and without exceptions), under ASan/UBSan, and reads with no measurable overhead over the C
 interface. Step 3 writing (#658) adds the writing surface and passes the suite's `write` and `sequences` levels, the
 CSV vectors, key rotation and compaction through `jazmin.hpp`, with a worked example (`cpp/examples/quickstart.cpp`,
-built and run in CI) and [USER-GUIDE §32](USER-GUIDE.md#32-c-reading-and-writing). Still to come: the Arrow header
+built and run in CI), a JS/.NET interop check (each library reads a file the C++ binding wrote) and
+[USER-GUIDE §32](USER-GUIDE.md#32-c-reading-and-writing). Still to come: the Arrow header
 `jazmin_arrow.hpp` (step 4, with `read.cpp`/`write.cpp` examples), then #571 Swift. Deferred to a follow-up (below):
 a ThreadSanitizer job, a write benchmark against C/Java/Python, and running C's non-case self-checks (JSON/XML import
 vectors, owner key service, reader cache, progress callbacks, grown columns) through the header.

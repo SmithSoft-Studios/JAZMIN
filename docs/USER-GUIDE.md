@@ -8646,3 +8646,5 @@ A runnable tour is [cpp/examples/quickstart.cpp](../cpp/examples/quickstart.cpp)
 with no Arrow library). The wrapper passes every reading and writing level of the shared conformance suite — plain,
 query, encrypted, shared, merged, files and signed, and `write`, `sequences`, the CSV vectors, key rotation and
 compaction — proved the same way as the other bindings, and clean under AddressSanitizer and UndefinedBehaviorSanitizer.
+For interop, CI has the C++ binding write a file and the JavaScript and .NET libraries — each its own native
+implementation of the format — read it back and check its rows.

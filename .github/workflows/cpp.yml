@@ -246,3 +246,35 @@ jobs:
             cpp/examples/quickstart.cpp -o quickstart -L rust/target/release -ljazmin_c
           LD_LIBRARY_PATH=rust/target/release ./quickstart "$RUNNER_TEMP/people.jzm" | tee out.txt
           grep -q '^3. 3 rows, 2 in ZA' out.txt
+
+  # Interop: the C++ binding writes a file, and the JavaScript and .NET libraries — each a separate, native
+  # implementation of the format — read it back and check its rows. Proves the bytes the binding writes are not just
+  # read back by itself.
+  interop:
+    name: Interop (JS and .NET read the C++ output)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          check-latest: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: The C++ binding writes a file
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I cpp/include -I rust/jazmin-c/include \
+            cpp/examples/quickstart.cpp -o quickstart -L rust/target/release -ljazmin_c
+          LD_LIBRARY_PATH=rust/target/release ./quickstart "$RUNNER_TEMP/cpp.jzm"
+
+      - name: The JavaScript library reads it
+        run: node cpp/tests/interop/read.mjs "$RUNNER_TEMP/cpp.jzm"
+
+      - name: The .NET library reads it
+        run: dotnet run --project cpp/tests/interop/dotnet -c Release -- "$RUNNER_TEMP/cpp.jzm"

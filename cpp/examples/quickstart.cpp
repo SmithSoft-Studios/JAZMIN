@@ -2,10 +2,9 @@
 // rows go in as CSV text and come out as JSON text. See docs/USER-GUIDE.md section 32.
 //
 // Build it against a C library built from rust/jazmin-c (a released build embeds one; from a checkout, name it):
-//   cargo build --release --package jazmin-c            # in rust/, makes target/release/libjazmin_c.{so,dylib}
-//   c++ -std=c++17 -I cpp/include -I rust/jazmin-c/include cpp/examples/quickstart.cpp \
-//       rust/target/release/libjazmin_c.so -o quickstart
-//   ./quickstart /tmp/people.jzm
+//   cargo build --release --package jazmin-c   (in rust/, makes target/release/libjazmin_c.{so,dylib})
+//   c++ -std=c++17 -I cpp/include -I rust/jazmin-c/include cpp/examples/quickstart.cpp -o quickstart -L rust/target/release -ljazmin_c
+//   LD_LIBRARY_PATH=rust/target/release ./quickstart /tmp/people.jzm
 //
 // Prints a numbered line for each thing it shows; exits non-zero on any error.
 

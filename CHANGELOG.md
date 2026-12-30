@@ -40,7 +40,8 @@ numbers: their releases are under "Python package" and "Java library" headings.
   libraries write: the conformance suite's `write` and `sequences` levels, the CSV vectors (`spec/conformance/csv.json`),
   and key rotation and compaction all run **through the header**, alongside the reading levels, clean under
   AddressSanitizer and UndefinedBehaviorSanitizer. A worked example ([`cpp/examples/quickstart.cpp`](cpp/examples/quickstart.cpp))
-  writes a file and reads it back with no Arrow library, and is built and run in CI; [USER-GUIDE §32](docs/USER-GUIDE.md)
+  writes a file and reads it back with no Arrow library, and is built and run in CI; a CI interop check has the C++
+  binding write a file and the JavaScript and .NET libraries read it back and check its rows; [USER-GUIDE §32](docs/USER-GUIDE.md)
   is the guide. Fixed along the way: the wrapper dropped the C error *message* (not the kind) from a writer or free
   call, because the call and the error-pointer argument were read in an unspecified order — the message now comes
   through for every refusal. The Arrow convenience header (`jazmin_arrow.hpp`, step 4) is still to come. **New binding
