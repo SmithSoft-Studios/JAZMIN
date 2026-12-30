@@ -28,6 +28,14 @@
 #include <string>
 #include <vector>
 
+// jazmin_test_verify_publisher is the test-roots-only entry for `verify-publisher` (spec 4.4). It is deliberately not
+// in the public header (it trusts caller-supplied roots), so the runner declares it; the conformance job builds the C
+// library with --features test-roots. Signature from rust/jazmin-c/src/lib.rs.
+extern "C" jazmin_status jazmin_test_verify_publisher(const char* path, const char* key, const char* password,
+                                                      const char* options_json, const jazmin_buffer* roots,
+                                                      std::size_t roots_len, const char* arc, std::int64_t at,
+                                                      jazmin_buffer* out, jazmin_error** error);
+
 namespace fs = std::filesystem;
 // ordered_json preserves object key order, which a shape's definition needs: the order of a shape's members is the
 // order of the exported elements. Equality is then order-sensitive, so objects are compared with same() below.
@@ -815,10 +823,119 @@ std::optional<std::string> table_name(const json& test_case) {
     return std::nullopt;
 }
 
+#if !defined(JAZMIN_NO_EXCEPTIONS)
+// Throws the jazmin exception a non-OK C status stands for (verify-publisher is called on the C interface directly).
+[[noreturn]] void throw_status(jazmin_status status, const std::string& message) {
+    switch (status) {
+        case JAZMIN_FORMAT: throw jazmin::format_error(message);
+        case JAZMIN_KEY: throw jazmin::key_error(message);
+        case JAZMIN_UNLOCK_REQUIRED: throw jazmin::unlock_required_error(message);
+        case JAZMIN_ACCESS_EXPIRED: throw jazmin::access_expired_error(message);
+        case JAZMIN_FILE_LOCKED: throw jazmin::file_locked_error(message);
+        case JAZMIN_VALIDATION: throw jazmin::validation_error(message);
+        case JAZMIN_UNSUPPORTED: throw jazmin::unsupported_error(message);
+        case JAZMIN_IO: throw jazmin::io_error(message);
+        default: throw runner_error("verify-publisher: " + message);
+    }
+}
+#endif
+
+// The identity fields of a publisher or cosigner, with absent ones written as null (the suite writes what is not there).
+json who(const json& p) {
+    json out = json::object();
+    for (const char* key : {"name", "organization", "registration", "country", "domain", "kind"}) {
+        out[key] = p.contains(key) ? p.at(key) : json(nullptr);
+    }
+    return out;
+}
+
+// `verify-publisher` (README, "Publisher signatures"), trusting the roots the case names. Called on the C interface
+// directly (test-roots): it is not part of the reading surface the binding wraps.
+json verify_publisher(const json& test_case, const fs::path& path) {
+    const json& action = test_case.at("do");
+    const json open = test_case.contains("open") ? resolve(test_case.at("open")) : json::object();
+
+    json options = json::object();
+    if (action.contains("revocationList")) {
+        options["revocationList"] = trim_ws(read_text(g_spec / action.at("revocationList").get<std::string>()));
+    }
+    if (action.contains("statusAnswer")) {
+        const json& sa = action.at("statusAnswer");
+        json answer = json::object();
+        answer["answer"] = trim_ws(read_text(g_spec / sa.at("file").get<std::string>()));
+        answer["nonce"] = sa.at("nonce");
+        options["statusAnswer"] = answer;
+    }
+
+    std::vector<std::vector<std::uint8_t>> held;
+    for (const json& root : action.at("roots")) {
+        held.push_back(read_bytes(g_spec / root.get<std::string>()));
+    }
+    std::vector<jazmin_buffer> roots(held.size());
+    for (std::size_t i = 0; i < held.size(); ++i) {
+        roots[i].data = held[i].data();
+        roots[i].len = held[i].size();
+        roots[i].owner = nullptr;
+    }
+
+    const std::string key = open.contains("key") ? open.at("key").get<std::string>() : std::string();
+    const std::string password = open.contains("password") ? open.at("password").get<std::string>() : std::string();
+    const std::string options_json = options.empty() ? std::string() : options.dump();
+    const std::string arc = action.at("arc").get<std::string>();
+    const std::int64_t at = parse_moment(action.at("at").get<std::string>());
+    const std::string path_str = path.string();
+
+    jazmin_buffer out{};
+    jazmin_error* err = nullptr;
+    jazmin_status status = jazmin_test_verify_publisher(
+        path_str.c_str(), open.contains("key") ? key.c_str() : nullptr,
+        open.contains("password") ? password.c_str() : nullptr, options_json.empty() ? nullptr : options_json.c_str(),
+        roots.empty() ? nullptr : roots.data(), roots.size(), arc.c_str(), at, &out, &err);
+    if (status != JAZMIN_OK) {
+        std::string message = err != nullptr ? jazmin_error_message(err) : "failed";
+        jazmin_error_free(err);
+        throw_status(status, message);
+    }
+    json r = json::parse(std::string(reinterpret_cast<const char*>(out.data), out.len));
+    jazmin_buffer_free(&out);
+
+    json publisher = json::object();
+    for (const char* key_name : {"status", "reason", "code", "documentKind", "credential", "signedAt", "timestamp",
+                                 "facts", "checkedAt"}) {
+        publisher[key_name] = r.contains(key_name) ? r.at(key_name) : json(nullptr);
+    }
+    json pub_who = who(r.contains("publisher") ? r.at("publisher") : json::object());
+    for (auto it = pub_who.begin(); it != pub_who.end(); ++it) {
+        publisher[it.key()] = it.value();
+    }
+    json cosigners = json::array();
+    for (const json& c : r.at("cosigners")) {
+        cosigners.push_back(who(c));
+    }
+    publisher["cosigners"] = cosigners;
+    publisher["factsNeedKey"] = r.at("factsNeedKey");
+    if (r.contains("statusAnswer") && !r.at("statusAnswer").is_null()) {
+        const json& stored = r.at("statusAnswer");
+        json sa = json::object();
+        sa["status"] = stored.at("status");
+        sa["from"] = stored.contains("from") ? stored.at("from") : json(nullptr);
+        publisher["statusAnswer"] = sa;
+    } else {
+        publisher["statusAnswer"] = nullptr;
+    }
+
+    json result = json::object();
+    result["publisher"] = publisher;
+    return result;
+}
+
 // Does the case's one operation and gives the result as the suite writes it.
 json perform(const json& test_case, const fs::path& path, bool from_memory) {
     const json& action = test_case.at("do");
     const std::string op = action.at("op").get<std::string>();
+    if (op == "verify-publisher") {
+        return verify_publisher(test_case, path);  // opens no reader; uses the path either way
+    }
     const std::optional<std::string> name = table_name(test_case);
     const json open = test_case.contains("open") ? resolve(test_case.at("open")) : json::object();
 
@@ -1170,7 +1287,8 @@ int main(int argc, char** argv) {
         levels.emplace_back(argv[i]);
     }
     if (levels.empty()) {
-        levels = {"plain", "query", "encrypted", "shared", "merged", "files"};  // the levels this slice implements
+        // every reading level of the suite
+        levels = {"plain", "query", "encrypted", "shared", "merged", "files", "signed"};
     }
 
     int failures = 0;
