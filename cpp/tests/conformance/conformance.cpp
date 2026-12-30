@@ -1301,7 +1301,7 @@ std::vector<std::uint8_t> base64_decode(const std::string& text) {
         return -1;
     };
     std::vector<std::uint8_t> out;
-    int buffer = 0;
+    unsigned buffer = 0;  // only the pending low bits are kept, so it never overflows
     int bits = 0;
     for (char c : text) {
         if (c == '=') {
@@ -1311,11 +1311,12 @@ std::vector<std::uint8_t> base64_decode(const std::string& text) {
         if (value < 0) {
             continue;  // skip whitespace and the like
         }
-        buffer = (buffer << 6) | value;
+        buffer = (buffer << 6) | static_cast<unsigned>(value);
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
             out.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFF));
+            buffer &= (1u << bits) - 1;
         }
     }
     return out;
@@ -1615,7 +1616,6 @@ std::pair<int, int> write_level(const std::string& level) {
             std::replace(name.begin(), name.end(), '/', '-');
             const fs::path path = folder / (name + ".jzm");
             const std::size_t cut = cuts[n++ % 4];
-            std::fprintf(stderr, "[write] %s (cut=%zu)\n", id.c_str(), cut);  // trace: survives an abort
             const std::string expected_error =
                 test_case.contains("expect") && test_case.at("expect").contains("error")
                     ? test_case.at("expect").at("error").get<std::string>()
