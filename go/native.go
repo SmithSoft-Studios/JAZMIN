@@ -46,6 +46,18 @@ type native struct {
 	readFile     func(reader uintptr, path *byte, start, end uint64, out *cBuffer, errOut *uintptr) int32
 	arrowColumns func(data []byte, length uint64, out *cBuffer, errOut *uintptr) int32
 	unlock       func(reader uintptr, lock, password, unlockToken *byte, errOut *uintptr) int32
+
+	// Writing (step 2). A writer handle is a uintptr; secrets 0 means NULL.
+	secretsNew   func(out *uintptr, errOut *uintptr) int32
+	secretsSet   func(secrets uintptr, name, value *byte, errOut *uintptr) int32
+	secretsFree  func(secrets uintptr)
+	create       func(path, key, password *byte, secrets uintptr, options *byte, out *uintptr, errOut *uintptr) int32
+	appendFile   func(path, key, password *byte, secrets uintptr, options *byte, out *uintptr, errOut *uintptr) int32
+	updateFile   func(path, key, password *byte, secrets uintptr, options *byte, out *uintptr, errOut *uintptr) int32
+	writerRows   func(writer uintptr, table, how *byte, data []byte, length uint64, errOut *uintptr) int32
+	writerFile   func(writer uintptr, fileJSON *byte, data []byte, length uint64, fromPath *byte, errOut *uintptr) int32
+	writerFinish func(writer uintptr, out *cBuffer, errOut *uintptr) int32
+	writerFree   func(writer uintptr)
 }
 
 var (
@@ -100,6 +112,16 @@ func load() (*native, error) {
 	purego.RegisterLibFunc(&n.readFile, handle, "jazmin_read_file")
 	purego.RegisterLibFunc(&n.arrowColumns, handle, "jazmin_arrow_columns")
 	purego.RegisterLibFunc(&n.unlock, handle, "jazmin_unlock")
+	purego.RegisterLibFunc(&n.secretsNew, handle, "jazmin_secrets_new")
+	purego.RegisterLibFunc(&n.secretsSet, handle, "jazmin_secrets_set")
+	purego.RegisterLibFunc(&n.secretsFree, handle, "jazmin_secrets_free")
+	purego.RegisterLibFunc(&n.create, handle, "jazmin_create")
+	purego.RegisterLibFunc(&n.appendFile, handle, "jazmin_append")
+	purego.RegisterLibFunc(&n.updateFile, handle, "jazmin_update")
+	purego.RegisterLibFunc(&n.writerRows, handle, "jazmin_writer_rows")
+	purego.RegisterLibFunc(&n.writerFile, handle, "jazmin_writer_file")
+	purego.RegisterLibFunc(&n.writerFinish, handle, "jazmin_writer_finish")
+	purego.RegisterLibFunc(&n.writerFree, handle, "jazmin_writer_free")
 	return n, nil
 }
 

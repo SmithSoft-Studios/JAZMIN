@@ -152,7 +152,12 @@ func resolve(t *testing.T, value any) any {
 }
 
 func runCase(t *testing.T, fixture string, c aCase) {
-	path := filepath.Join(spec, "fixtures", filepath.FromSlash(fixture))
+	runAt(t, fixture, filepath.Join(spec, "fixtures", filepath.FromSlash(fixture)), c)
+}
+
+// runAt runs one case's single op against the file already at path (a fixture, or one the write levels just wrote)
+// and checks its result. The write levels reuse it for each of a case's checks.
+func runAt(t *testing.T, fixture, path string, c aCase) {
 	op := str(c.do["op"])
 
 	// read-all opens, reads every row, and either must fail with a kind (error), may fail with a kind (errorIfAny),
