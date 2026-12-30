@@ -632,11 +632,14 @@ private:
 // Options for export_csv: the delimiter and newline, and how masked columns are written.
 class csv_options {
 public:
-    csv_options& delimiter(char value) {
-        delimiter_ = value;
+    // The delimiter, as one character (which may be several bytes in UTF-8). A value that is not one character is kept
+    // and passed on, so the library reports it (it is a validation error).
+    csv_options& delimiter(std::string value) {
+        delimiter_ = std::move(value);
         has_delimiter_ = true;
         return *this;
     }
+    csv_options& delimiter(char value) { return delimiter(std::string(1, value)); }
     csv_options& newline(std::string value) {
         newline_ = std::move(value);
         has_newline_ = true;
@@ -659,7 +662,7 @@ public:
         detail::json_writer w;
         w.begin_object();
         if (has_delimiter_) {
-            w.key("delimiter").string(std::string(1, delimiter_));
+            w.key("delimiter").string(delimiter_);
         }
         if (has_newline_) {
             w.key("newline").string(newline_);
@@ -676,7 +679,7 @@ public:
 
 private:
     std::string newline_;
-    char delimiter_ = ',';
+    std::string delimiter_ = ",";
     bool has_delimiter_ = false;
     bool has_newline_ = false;
     bool masked_raw_ = false;
@@ -1556,6 +1559,18 @@ inline std::string generate(const char* what, const char* owner_key, error_info&
     return buffer(out).str();
 }
 
+// Infers the columns of CSV (jazmin_csv_columns, spec 10.2) from the bytes, or from a file at from_path (data null,
+// len 0). Returns the columns JSON. options_json may be null ({"delimiter", "inferTypes"}).
+inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const char* from_path,
+                               const char* options_json, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    if (!detail::take_status(jazmin_csv_columns(data, len, from_path, options_json, &out, &c_error), c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
 // Rewrites the file at path in full (jazmin_compact, spec 11.1), dropping replaced/deleted rows and old versions;
 // returns the result JSON ({"tables", "bytesBefore", "bytesAfter"}). options_json may be null.
 inline std::string compact(const char* path, const char* key, const char* password, const char* options_json,
@@ -1625,6 +1640,10 @@ inline writer update(const char* path, const write_options& options) {
 }
 inline std::string generate(const char* what, const char* owner_key = nullptr) {
     return detail::checked([&](error_info& e) { return generate(what, owner_key, e); });
+}
+inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const char* from_path = nullptr,
+                               const char* options_json = nullptr) {
+    return detail::checked([&](error_info& e) { return csv_columns(data, len, from_path, options_json, e); });
 }
 inline std::string compact(const char* path, const char* key = nullptr, const char* password = nullptr,
                            const char* options_json = nullptr) {

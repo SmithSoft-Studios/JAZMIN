@@ -88,5 +88,5 @@ if(JAZMIN_CONFORMANCE)
     "${JAZMIN_C_LIB}")
   set_target_properties(conformance PROPERTIES BUILD_RPATH "${JAZMIN_C_LIB_DIR}")
   add_test(NAME conformance COMMAND conformance "${JAZMIN_SPEC_DIR}" plain query encrypted shared merged files signed
-                                                 write sequences)
+                                                 write sequences csv)
 endif()

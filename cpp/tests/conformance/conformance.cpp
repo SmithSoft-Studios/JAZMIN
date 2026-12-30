@@ -2100,6 +2100,220 @@ std::pair<int, int> sequences_level(const std::string& level) {
     return {cases, wrong};
 }
 
+// =============================== The CSV vectors (spec/conformance/csv.json) ===============================
+//
+// What CSV text gives when read into a file, and the CSV text that files give. Mirrors conformance.py csv_read /
+// csv_vectors. The reference libraries word a few refusals differently; the vectors carry the JavaScript library's
+// words, and own_words gives this library's (the C core's) for the same refusal.
+
+std::string own_words(const std::string& words) {
+    static const std::map<std::string, std::string> table = {
+        {"The CSV delimiter is one character", "options_json: delimiter is not one character"},
+        {"The line end of CSV is \"\\r\\n\", \"\\n\" or \"\\r\"",
+         "options_json: newline is not \"\\r\\n\", \"\\n\" or \"\\r\""},
+        {"limit must be a whole number that is not negative", "query_json: limit is not a whole number from 0"},
+        {"offset must be a whole number that is not negative", "query_json: offset is not a whole number from 0"},
+    };
+    const auto it = table.find(words);
+    return it != table.end() ? it->second : words;
+}
+
+std::vector<std::uint8_t> from_hex(const std::string& hex) {
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0;
+    };
+    std::vector<std::uint8_t> out;
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<std::uint8_t>((nibble(hex[i]) << 4) | nibble(hex[i + 1])));
+    }
+    return out;
+}
+
+// The error of a refusal in the vectors' own form: the message for a validation error, else "a <kind> error: <message>".
+json csv_error(const jazmin::error& e) {
+    const std::string kind = kind_of(e);
+    if (kind == "validation") {
+        return json::object({{"error", std::string(e.what())}});
+    }
+    return json::object({{"error", "a " + kind + " error: " + e.what()}});
+}
+
+// What the library makes of a `reads` entry: the columns and rows of the file its text makes, and that file as CSV
+// again; or the error. The text is given `cut` bytes at a time.
+json csv_read(const json& entry, const fs::path& path, std::size_t cut) {
+    const std::vector<std::uint8_t> data = entry.contains("hex") ? from_hex(entry.at("hex").get<std::string>())
+                                                                  : to_bytes(entry.at("csv").get<std::string>());
+    json options = json::object();
+    if (entry.contains("delimiter")) {
+        options["delimiter"] = entry.at("delimiter");
+    }
+    const std::string options_json = options.empty() ? std::string() : options.dump();
+    json done;
+    try {
+        json columns;
+        const std::string name = entry.at("name").get<std::string>();
+        if (name.rfind("columns given", 0) == 0) {
+            columns = entry.at("columns");
+            if (entry.contains("written")) {  // the answer's columns are the ones given, each nullable
+                json each = json::array();
+                for (const json& c : columns) {
+                    each.push_back(json::object({{"name", c.at("name")}, {"type", c.at("type")}}));
+                }
+                columns = each;
+            }
+        } else {
+            json inferred = options;
+            if (entry.contains("inferTypes")) {
+                inferred["inferTypes"] = entry.at("inferTypes");
+            }
+            const std::string inferred_json = inferred.empty() ? std::string() : inferred.dump();
+            columns = json::parse(jazmin::csv_columns(data.data(), data.size(), nullptr,
+                                                      inferred_json.empty() ? nullptr : inferred_json.c_str()));
+        }
+        json create_opts = json::object();
+        create_opts["columns"] = columns;
+        jazmin::write_options wo;
+        wo.options(create_opts.dump());
+        jazmin::writer writer = jazmin::create(path.string().c_str(), wo);
+        const char* opts_c = options_json.empty() ? nullptr : options_json.c_str();
+        for (std::size_t start = 0; start < data.size(); start += cut) {
+            writer.csv(nullptr, "insert", data.data() + start, std::min(cut, data.size() - start), opts_c);
+        }
+        writer.csv(nullptr, "insert", nullptr, 0, nullptr);  // end the text
+        done = json::parse(writer.finish());
+    } catch (const jazmin::error& e) {
+        return csv_error(e);
+    }
+    jazmin::reader reader = jazmin::open(path.string());
+    const table_view tv = load_table(reader, std::nullopt);
+    json columns = json::array();
+    for (const json& c : tv.table.at("columns")) {
+        columns.push_back(json::object({{"name", c.at("name")}, {"type", c.at("type")}, {"nullable", c.at("nullable")}}));
+    }
+    const std::vector<std::uint8_t> back = reader.export_csv(jazmin::query(), jazmin::csv_options()).read_all();
+    json answer = json::object();
+    answer["columns"] = columns;
+    answer["rows"] = done.at(0).at("rowCount");
+    answer["written"] = std::string(back.begin(), back.end());
+    return answer;
+}
+
+std::pair<int, int> csv_level(const std::string&) {
+    const json vectors = read_json_file(g_spec / "conformance" / "csv.json");
+    int cases = 0;
+    int wrong = 0;
+
+    json reads = vectors.at("reads");
+    for (const json& entry : vectors.at("bytes")) {
+        reads.push_back(entry);
+    }
+    int not_utf8 = 0;
+    for (const json& entry : vectors.at("bytes")) {
+        if (entry.value("error", std::string()) == "CSV is not UTF-8 text") {
+            ++not_utf8;
+        }
+    }
+    if (not_utf8 < 94) {
+        std::fprintf(stderr, "csv: the files that are not UTF-8 are not in the vectors (%d)\n", not_utf8);
+        ++wrong;
+    }
+
+    const fs::path folder = fs::temp_directory_path() / "jazmin-cpp-csv";
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+    const std::size_t smalls[] = {1, 2, 3, 7};
+    for (std::size_t n = 0; n < reads.size(); ++n) {
+        const json& entry = reads[n];
+        ++cases;
+        json expected = json::object();
+        for (const char* member : {"columns", "rows", "written", "error"}) {
+            if (entry.contains(member)) {
+                expected[member] = entry.at(member);
+            }
+        }
+        if (expected.contains("error")) {
+            expected = json::object({{"error", own_words(expected.at("error").get<std::string>())}});
+        }
+        bool bad = false;
+        for (std::size_t cut : {std::size_t(1) << 20, smalls[n % 4]}) {  // whole, and cut small in turn
+            const fs::path path = folder / ("read-" + std::to_string(n) + "-" + std::to_string(cut) + ".jzm");
+            json answer;
+            try {
+                answer = csv_read(entry, path, cut);
+            } catch (const std::exception& e) {
+                answer = json::object({{"error", std::string("runner error: ") + e.what()}});
+            }
+            if (!same(expected, answer)) {
+                std::fprintf(stderr, "csv read '%s' (%zu bytes at a time): %s, expected %s\n",
+                             entry.at("name").get<std::string>().c_str(), cut, shorten(answer).c_str(),
+                             shorten(expected).c_str());
+                bad = true;
+            }
+            if (answer.contains("error") && fs::exists(path)) {
+                std::fprintf(stderr, "csv read '%s': a file is left of text that was refused\n",
+                             entry.at("name").get<std::string>().c_str());
+                bad = true;
+            }
+        }
+        if (bad) {
+            ++wrong;
+        }
+    }
+    for (const auto& dirent : fs::directory_iterator(folder)) {
+        if (dirent.path().extension() != ".jzm") {
+            std::fprintf(stderr, "csv: left beside the files: %s\n", dirent.path().filename().string().c_str());
+            ++wrong;
+        }
+    }
+
+    int refused = 0;
+    for (const json& entry : vectors.at("writes")) {
+        ++cases;
+        if (entry.contains("error")) {
+            ++refused;
+        }
+        const std::optional<std::string> table =
+            entry.contains("table") ? std::optional<std::string>(entry.at("table").get<std::string>()) : std::nullopt;
+        jazmin::query q = query_of(entry, table);
+        jazmin::csv_options opts;
+        if (entry.contains("delimiter")) {
+            opts.delimiter(entry.at("delimiter").get<std::string>());
+        }
+        if (entry.contains("newline")) {
+            opts.newline(entry.at("newline").get<std::string>());
+        }
+        json answer;
+        try {
+            std::vector<std::uint8_t> held;
+            jazmin::reader reader =
+                open_fixture(g_spec / "fixtures" / entry.at("fixture").get<std::string>(), json::object(), false, held);
+            const std::vector<std::uint8_t> bytes = reader.export_csv(q, opts).read_all();
+            answer = json::object({{"csv", std::string(bytes.begin(), bytes.end())}});
+        } catch (const jazmin::error& e) {
+            answer = csv_error(e);
+        }
+        const json expected = entry.contains("error")
+                                  ? json::object({{"error", own_words(entry.at("error").get<std::string>())}})
+                                  : json::object({{"csv", entry.at("csv")}});
+        if (!same(expected, answer)) {
+            std::fprintf(stderr, "csv write: %s, expected %s\n", shorten(answer).c_str(), shorten(expected).c_str());
+            ++wrong;
+        }
+    }
+    if (refused < 15) {
+        std::fprintf(stderr, "csv: %d entries of writes are refused: the vectors have at least 15\n", refused);
+        ++wrong;
+    }
+
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2121,8 +2335,10 @@ int main(int argc, char** argv) {
 
     int failures = 0;
     for (const std::string& level : levels) {
-        if (level == "write" || level == "sequences") {
-            const std::pair<int, int> result = level == "write" ? write_level(level) : sequences_level(level);
+        if (level == "write" || level == "sequences" || level == "csv") {
+            const std::pair<int, int> result = level == "write"       ? write_level(level)
+                                                : level == "sequences" ? sequences_level(level)
+                                                                       : csv_level(level);
             std::fprintf(stdout, "level %s: %d of %d cases pass\n", level.c_str(), result.first - result.second,
                          result.first);
             failures += result.second;
