@@ -341,6 +341,23 @@ json decode_rows(const std::vector<std::uint8_t>& bytes, const std::map<std::str
     return rows;
 }
 
+// The columns of an Arrow IPC stream as JAZMIN column definitions (name/type and, for nested columns, item/fields),
+// which jazmin_arrow_columns reads from the stream's own schema. Used for a merged query, whose masked columns are
+// not the table's. Called on the C interface directly: it interprets the stream, it is not the reading surface.
+json arrow_columns_of(const std::vector<std::uint8_t>& bytes) {
+    jazmin_buffer out{};
+    jazmin_error* err = nullptr;
+    jazmin_status status = jazmin_arrow_columns(bytes.data(), bytes.size(), &out, &err);
+    if (status != JAZMIN_OK) {
+        std::string message = err != nullptr ? jazmin_error_message(err) : "arrow_columns failed";
+        jazmin_error_free(err);
+        throw runner_error("arrow_columns: " + message);
+    }
+    json columns = json::parse(std::string(reinterpret_cast<const char*>(out.data), out.len));
+    jazmin_buffer_free(&out);
+    return columns;
+}
+
 // Opens a fixture through the wrapper, with the case's open options, by path or from its bytes.
 jazmin::reader open_fixture(const fs::path& path, const json& open, bool from_memory, std::vector<std::uint8_t>& held) {
     jazmin::open_options options;
@@ -560,6 +577,101 @@ json perform(const json& test_case, const fs::path& path, bool from_memory) {
         result["verify"] = {{"checkedBy", verification.at("checkedBy")}};
         return result;
     }
+    if (op == "locks" || op == "shapes" || op == "package") {
+        result[op] = json::parse(reader.describe_json(op.c_str()));
+        return result;
+    }
+    if (op == "masked") {
+        table_view tv = load_table(reader, name);
+        const std::string tname = tv.table.at("name").get<std::string>();
+        json out = json::array();
+        for (const json& m : json::parse(reader.describe_json("masked"))) {
+            if (m.at("table") == tname) {
+                json entry = json::object();
+                for (auto it = m.begin(); it != m.end(); ++it) {
+                    if (it.key() != "table") {
+                        entry[it.key()] = it.value();
+                    }
+                }
+                out.push_back(entry);
+            }
+        }
+        result["masked"] = out;
+        return result;
+    }
+    if (op == "access") {
+        json info = json::parse(reader.describe_json("access"));
+        if (info.is_null()) {
+            result["access"] = nullptr;
+            return result;
+        }
+        table_view tv = load_table(reader, name);
+        const std::string tname = tv.table.at("name").get<std::string>();
+        json of_table;
+        for (const json& t : info.at("tables")) {
+            if (t.at("table") == tname) {
+                of_table = t;
+                break;
+            }
+        }
+        json merged = json::object();
+        for (auto it = info.begin(); it != info.end(); ++it) {
+            if (it.key() != "tables") {
+                merged[it.key()] = it.value();
+            }
+        }
+        for (auto it = of_table.begin(); it != of_table.end(); ++it) {
+            if (it.key() != "table") {
+                merged[it.key()] = it.value();
+            }
+        }
+        if (merged.contains("visiblePartitions")) {
+            auto parts = merged.at("visiblePartitions").get<std::vector<std::string>>();
+            std::sort(parts.begin(), parts.end());
+            merged["visiblePartitions"] = parts;
+        }
+        static const char* const order[] = {"isOwner",   "partitionBy",         "columnGroups",
+                                            "visiblePartitions", "visibleColumnGroups", "keyId",
+                                            "online",    "expires",             "edit",
+                                            "editLost",  "grants",              "groupColumns"};
+        json out = json::object();
+        for (const char* key : order) {
+            if (merged.contains(key)) {
+                out[key] = merged.at(key);
+            }
+        }
+        result["access"] = out;
+        return result;
+    }
+    if (op == "merged") {
+        load_table(reader, name);  // validates the table name through the library
+        jazmin::query q = query_of(action, name);
+        q.masked_as_one();
+        if (action.contains("reveal")) {
+            const json& rv = action.at("reveal");
+            if (rv.is_boolean()) {
+                q.reveal_all(rv.get<bool>());
+            } else {
+                q.reveal(rv.get<std::vector<std::string>>());
+            }
+        }
+        std::vector<std::uint8_t> bytes = reader.query(q).read_all();
+        json columns = arrow_columns_of(bytes);
+        std::map<std::string, json> by_name;
+        json out_columns = json::array();
+        for (const json& c : columns) {
+            by_name[c.at("name").get<std::string>()] = c;
+            json entry = json::object();
+            entry["name"] = c.at("name");
+            entry["type"] = c.at("type");
+            out_columns.push_back(entry);
+        }
+        json merged = json::object();
+        merged["columns"] = out_columns;
+        merged["rows"] = decode_rows(bytes, by_name);
+        result["merged"] = merged;
+        return result;
+    }
     if (op == "read-all") {
         json file = json::parse(reader.describe_json("file"));
         for (const json& t : file.at("tables")) {
@@ -662,7 +774,7 @@ int main(int argc, char** argv) {
         levels.emplace_back(argv[i]);
     }
     if (levels.empty()) {
-        levels = {"plain", "query"};  // the levels this slice implements
+        levels = {"plain", "query", "encrypted", "shared", "merged"};  // the levels this slice implements
     }
 
     int failures = 0;
