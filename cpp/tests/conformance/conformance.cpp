@@ -957,6 +957,17 @@ json perform(const json& test_case, const fs::path& path, bool from_memory) {
     if (op == "open") {
         return result;
     }
+    if (op == "send") {
+        // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
+        json asked = json::object();
+        for (const char* member : {"update", "add", "delete"}) {
+            if (action.contains(member)) {
+                asked[member] = action.at(member);
+            }
+        }
+        reader.write_changes(asked.dump().c_str(), nullptr, nullptr);
+        return result;
+    }
     if (op == "describe") {
         result["describe"] = describe_result(reader, name);
         return result;
@@ -1501,6 +1512,8 @@ std::vector<std::uint8_t> arrow_stream(const json& all_columns, const json& rows
     return bytes;
 }
 
+json timed(json grant);  // defined with the sequences helpers below; used by a shared file's grants here
+
 // Writes one write-level case to path through jazmin.hpp (throwing on a refusal, which write_level catches). The stream
 // of each table is cut into pieces of `cut` bytes, as conformance.py cuts it, to exercise the writer's piece handling.
 void write_case(const json& given, const fs::path& path, std::size_t cut) {
@@ -1548,6 +1561,41 @@ void write_case(const json& given, const fs::path& path, std::size_t cut) {
         }
     }
 
+    // A shared file (README, "Sequences"): its grants, and the locks of masked columns. The access keys and lock
+    // passwords go in as secrets the options name; a grant's time is milliseconds.
+    jazmin::secrets secrets;
+    if (given.contains("access")) {
+        json access = resolve(given.at("access"));
+        if (access.contains("grants")) {
+            for (std::size_t i = 0; i < access.at("grants").size(); ++i) {
+                json& grant = access["grants"][i];
+                const std::string name = "grant " + std::to_string(i);
+                secrets.set(name.c_str(), jazmin::secret(grant.at("key").get<std::string>()));
+                grant["key"] = name;
+                grant = timed(grant);
+            }
+        }
+        options["access"] = access;
+        if (given.contains("locks")) {
+            json locks = json::array();
+            for (const json& lock : given.at("locks")) {
+                const std::string id_text =
+                    lock.at("id").is_string() ? lock.at("id").get<std::string>() : lock.at("id").dump();
+                const std::string name = "lock " + id_text;
+                secrets.set(name.c_str(), jazmin::secret(lock.at("password").get<std::string>()));
+                json with_name = lock;
+                with_name["password"] = name;
+                locks.push_back(with_name);
+            }
+            options["locks"] = locks;
+        }
+    }
+    if (given.contains("edit")) {
+        json package = json::object();
+        package["edit"] = given.at("edit");
+        options["package"] = package;
+    }
+
     jazmin::write_options write_opts;
     if (given.contains("key")) {
         write_opts.key(jazmin::secret(resolve(given.at("key")).get<std::string>()));
@@ -1555,6 +1603,7 @@ void write_case(const json& given, const fs::path& path, std::size_t cut) {
     if (given.contains("password")) {
         write_opts.password(jazmin::secret(resolve(given.at("password")).get<std::string>()));
     }
+    write_opts.with_secrets(secrets);
     write_opts.options(options.dump());
 
     jazmin::writer writer = jazmin::create(path.string().c_str(), write_opts);
