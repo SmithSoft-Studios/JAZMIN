@@ -83,6 +83,43 @@ int main(int argc, char** argv) {
     std::fprintf(stdout, "  missing-file kind=%d msg=%s\n", static_cast<int>(missing.code()),
                  missing.message().c_str());
 
+    // Writing: create a small file with the writer, give it rows as CSV (no Arrow needed here), and read it back.
+    // A distinct name per build so the two smoke variants do not race for one path.
+#if defined(JAZMIN_NO_EXCEPTIONS)
+    const std::string out_path = "smoke-write-noexc.jzm";
+#else
+    const std::string out_path = "smoke-write.jzm";
+#endif
+    std::remove(out_path.c_str());
+    {
+        jazmin::error_info we;
+        jazmin::write_options wo;
+        wo.options(R"({"columns":[{"name":"id","type":"int"},{"name":"name","type":"string"}]})");
+        jazmin::writer w = jazmin::create(out_path.c_str(), wo, we);
+        check(!we, "create a new file");
+        const std::string csv = "id,name\n1,Ann\n2,Bob\n3,Thabo\n";
+        const auto* csv_bytes = reinterpret_cast<const std::uint8_t*>(csv.data());
+        w.csv(nullptr, "insert", csv_bytes, csv.size(), nullptr, we);
+        check(!we, "write three rows as CSV");
+        w.csv(nullptr, "insert", nullptr, 0, nullptr, we);  // a NULL, zero-length piece ends the text
+        check(!we, "end the CSV text");
+        const std::string done = w.finish(we);
+        check(!we && !done.empty(), "finish gives the result JSON");
+    }
+    {
+        jazmin::error_info re;
+        jazmin::reader rw = jazmin::open(out_path.c_str(), jazmin::open_options(), re);
+        check(!re, "open the file just written");
+        const std::uint64_t written_rows = rw.count(re);
+        check(!re && written_rows == 3, "the written file has three rows");
+        std::fprintf(stdout, "  written rows: %llu\n", static_cast<unsigned long long>(written_rows));
+    }
+    std::remove(out_path.c_str());
+
+    jazmin::error_info ge;
+    const std::string new_key = jazmin::generate("key", nullptr, ge);
+    check(!ge && new_key.rfind("jzk1-", 0) == 0, "generate(\"key\") gives a jzk1- key");
+
     if (failures == 0) {
         std::fprintf(stdout, "SMOKE OK\n");
         return 0;

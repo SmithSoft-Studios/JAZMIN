@@ -21,6 +21,16 @@ while the binding is in progress. A released build embeds the C library for each
 install; from a checkout of the repository, name a C library built from `rust/jazmin-c` with `JAZMIN_LIBRARY`. See
 [USER-GUIDE §30](USER-GUIDE.md#30-go-reading) and [§31](USER-GUIDE.md#31-go-writing).
 
+**C++** reads and writes JAZMIN files through a header-only wrapper of the C library,
+[`cpp/include/jazmin.hpp`](../cpp/include/jazmin.hpp); its quickstart is
+[`cpp/examples/quickstart.cpp`](../cpp/examples/quickstart.cpp) (it writes a file and reads it back with no Arrow
+library). Its coverage of the rows below — reading and writing as for Go above — is proved by the C++ conformance
+runner passing every reading and writing level (plain, query, encrypted, shared, merged, files, signed, `write`,
+`sequences`, the CSV vectors, key rotation and compaction), rather than numbered here while the binding is in progress.
+The header ships in the C library's release archive for each system; from a checkout, build the C library from
+`rust/jazmin-c` and add `cpp/include` and `rust/jazmin-c/include` to the include path. See
+[USER-GUIDE §32](USER-GUIDE.md#32-c-reading-and-writing).
+
 A feature added later gets a row here, a quickstart section in both languages, and a demo when people see it in a
 viewer.
 

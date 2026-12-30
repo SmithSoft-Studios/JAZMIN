@@ -632,11 +632,14 @@ private:
 // Options for export_csv: the delimiter and newline, and how masked columns are written.
 class csv_options {
 public:
-    csv_options& delimiter(char value) {
-        delimiter_ = value;
+    // The delimiter, as one character (which may be several bytes in UTF-8). A value that is not one character is kept
+    // and passed on, so the library reports it (it is a validation error).
+    csv_options& delimiter(std::string value) {
+        delimiter_ = std::move(value);
         has_delimiter_ = true;
         return *this;
     }
+    csv_options& delimiter(char value) { return delimiter(std::string(1, value)); }
     csv_options& newline(std::string value) {
         newline_ = std::move(value);
         has_newline_ = true;
@@ -659,7 +662,7 @@ public:
         detail::json_writer w;
         w.begin_object();
         if (has_delimiter_) {
-            w.key("delimiter").string(std::string(1, delimiter_));
+            w.key("delimiter").string(delimiter_);
         }
         if (has_newline_) {
             w.key("newline").string(newline_);
@@ -676,7 +679,7 @@ public:
 
 private:
     std::string newline_;
-    char delimiter_ = ',';
+    std::string delimiter_ = ",";
     bool has_delimiter_ = false;
     bool has_newline_ = false;
     bool masked_raw_ = false;
@@ -992,6 +995,16 @@ public:
             return jazmin_read_file(handle_, path, start, end, out, e);
         });
     }
+
+    // A change file (spec 7.9) the holder of this reader's key wants applied, for the owner to apply with
+    // apply_changes. changes_json has optional update/add/delete; key or password seals it (both null for a file with
+    // neither, and for a shared file opened with an access key). Returns the change file's bytes.
+    buffer write_changes(const char* changes_json, const char* key, const char* password, error_info& err) noexcept {
+        return buffer_out(err, [&](jazmin_buffer* out, jazmin_error** e) {
+            return jazmin_write_changes(handle_, changes_json, key, password, out, e);
+        });
+    }
+
     file_stream open_file(const char* path, error_info& err) noexcept {
         if (!valid(err)) {
             return file_stream();
@@ -1089,6 +1102,9 @@ public:
     }
     buffer read_file(const char* path, std::uint64_t start = 0, std::uint64_t end = UINT64_MAX) {
         return detail::checked([&](error_info& e) { return read_file(path, start, end, e); });
+    }
+    buffer write_changes(const char* changes_json, const char* key = nullptr, const char* password = nullptr) {
+        return detail::checked([&](error_info& e) { return write_changes(changes_json, key, password, e); });
     }
     file_stream open_file(const char* path) {
         return detail::checked([&](error_info& e) { return open_file(path, e); });
@@ -1238,6 +1254,425 @@ inline std::string inspect(const char* path) {
 }
 inline std::string access_key_id(const char* access_key) {
     return detail::checked([&](error_info& e) { return access_key_id(access_key, e); });
+}
+#endif  // !JAZMIN_NO_EXCEPTIONS
+
+// =============================== Writing ===============================
+
+// A set of named secrets (keys, passwords, unlock tokens) that create/append/update and the rotations take for grants
+// and locks, and that rotate_owner_key fills with the new keys it makes. The options JSON names each secret; the value
+// itself never goes in the JSON. Move-only; freed when destroyed. A writer copies what it needs, so the set may be
+// destroyed once the writer is made. One thread at a time.
+class secrets {
+public:
+    secrets() = default;
+    secrets(const secrets&) = delete;
+    secrets& operator=(const secrets&) = delete;
+    secrets(secrets&& other) noexcept : handle_(other.handle_) { other.handle_ = nullptr; }
+    secrets& operator=(secrets&& other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = other.handle_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+    ~secrets() { close(); }
+
+    void close() noexcept {
+        if (handle_ != nullptr) {
+            jazmin_secrets_free(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    // Puts a secret in the set under a name of your choosing. A name already there, or an empty one, is refused.
+    bool set(const char* name, const secret& value, error_info& err) noexcept {
+        if (!ensure(err)) {
+            return false;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_secrets_set(handle_, name, value.c_str(), &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+
+    // The secret of a name, as text (for the new keys a rotation puts here). A name the set has not is an error.
+    buffer get(const char* name, error_info& err) noexcept {
+        if (handle_ == nullptr) {
+            err.assign(kind::validation, "the secrets set is empty");
+            return buffer();
+        }
+        jazmin_buffer out = detail::empty_buffer();
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_secrets_get(handle_, name, &out, &c_error);
+        if (!detail::take_status(status, c_error, err)) {
+            return buffer();
+        }
+        return buffer(out);
+    }
+
+#if !defined(JAZMIN_NO_EXCEPTIONS)
+    void set(const char* name, const secret& value) {
+        detail::checked_void([&](error_info& e) { set(name, value, e); });
+    }
+    buffer get(const char* name) {
+        return detail::checked([&](error_info& e) { return get(name, e); });
+    }
+#endif
+
+    // For passing to the C interface; null until something is set (C takes a null set as an empty one).
+    const jazmin_secrets* raw() const noexcept { return handle_; }
+    jazmin_secrets* raw() noexcept { return handle_; }
+
+    // Makes the underlying set the first time it is needed, so an unused set calls nothing.
+    bool ensure(error_info& err) noexcept {
+        if (handle_ != nullptr) {
+            return true;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_secrets_new(&handle_, &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+
+private:
+    jazmin_secrets* handle_ = nullptr;
+};
+
+// How to write a file, as the C interface takes it (and as Go's WriteOptions does): key/password are secrets passed on
+// their own, never in JSON; with_secrets names the grant/lock keys; options is the options JSON the C interface
+// documents for each kind of write ({"columns": [...]} and the rest for a new file, the append or update members
+// otherwise). A filter, an access block or a column list stay JSON text, the same text every library documents. A
+// referenced secrets set must outlive the create/append/update call; the C library copies what it needs.
+class write_options {
+public:
+    write_options& key(secret value) {
+        key_ = std::move(value);
+        has_key_ = true;
+        return *this;
+    }
+    write_options& password(secret value) {
+        password_ = std::move(value);
+        has_password_ = true;
+        return *this;
+    }
+    write_options& with_secrets(const secrets& s) {
+        secrets_ = s.raw();
+        return *this;
+    }
+    write_options& options(std::string options_json) {
+        options_ = std::move(options_json);
+        return *this;
+    }
+
+    const char* key_c() const { return has_key_ ? key_.c_str() : nullptr; }
+    const char* password_c() const { return has_password_ ? password_.c_str() : nullptr; }
+    const jazmin_secrets* secrets_raw() const { return secrets_; }
+    const char* options_c() const { return options_.empty() ? nullptr : options_.c_str(); }
+
+private:
+    secret key_;
+    secret password_;
+    bool has_key_ = false;
+    bool has_password_ = false;
+    const jazmin_secrets* secrets_ = nullptr;
+    std::string options_;
+};
+
+// A writer of a new file, an append or an update: get one from create/append/update, give it rows and stored files,
+// then finish(). Move-only. A writer destroyed before finish() gives the file up — a file that was at the path is left
+// as it was (the C interface's rule). One thread at a time.
+class writer {
+public:
+    writer() = default;
+    explicit writer(jazmin_writer* handle) : handle_(handle) {}
+    writer(const writer&) = delete;
+    writer& operator=(const writer&) = delete;
+    writer(writer&& other) noexcept : handle_(other.handle_) { other.handle_ = nullptr; }
+    writer& operator=(writer&& other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = other.handle_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+    ~writer() { close(); }
+
+    // Gives the writer up: a writer not yet finished leaves the file as it was. Finishing already freed the handle.
+    void close() noexcept {
+        if (handle_ != nullptr) {
+            jazmin_writer_free(handle_);
+            handle_ = nullptr;
+        }
+    }
+    bool is_closed() const noexcept { return handle_ == nullptr; }
+
+    // Rows for a table as Arrow IPC bytes (null table = the first or only one); how is "insert", or in an append or
+    // update "upsert". The bytes may be cut anywhere across calls.
+    bool rows(const char* table, const char* how, const std::uint8_t* data, std::size_t len, error_info& err) noexcept {
+        if (!live(err)) {
+            return false;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_writer_rows(handle_, table, how, data, len, &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+    bool rows(const char* table, const char* how, const std::vector<std::uint8_t>& data, error_info& err) noexcept {
+        return rows(table, how, data.data(), data.size(), err);
+    }
+
+    // Rows as CSV text (jazmin_writer_csv); options_json may be null.
+    bool csv(const char* table, const char* how, const std::uint8_t* data, std::size_t len, const char* options_json,
+             error_info& err) noexcept {
+        if (!live(err)) {
+            return false;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_writer_csv(handle_, table, how, data, len, options_json, &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+
+    // Rows as JSON text (spec 10.1); from_path streams the file (data null, len 0), else the bytes are given whole.
+    bool json(const char* table, const char* how, const char* from_path, const std::uint8_t* data, std::size_t len,
+              error_info& err) noexcept {
+        if (!live(err)) {
+            return false;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_writer_json(handle_, table, how, from_path, data, len, &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+
+    // Rows as XML text (spec 10.3); from_path streams the file (data null, len 0), else the bytes are given whole.
+    bool xml(const char* table, const char* how, const char* from_path, const std::uint8_t* data, std::size_t len,
+             error_info& err) noexcept {
+        if (!live(err)) {
+            return false;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_writer_xml(handle_, table, how, from_path, data, len, &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+
+    // A stored file (spec 6.8): file_json describes it ({"path", "type", "groups", "actions", "lock"} or a page);
+    // from_path reads the content from a file (data null, len 0), else the bytes are given whole.
+    bool file(const char* file_json, const std::uint8_t* data, std::size_t len, const char* from_path,
+              error_info& err) noexcept {
+        if (!live(err)) {
+            return false;
+        }
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_writer_file(handle_, file_json, data, len, from_path, &c_error);
+        return detail::take_status(status, c_error, err);
+    }
+
+    // Writes the file and returns the result JSON (an array of {"table", "rowCount", "inserted", "updated", "deleted",
+    // ...}; for an update every table of the file afterwards). The writer takes nothing more; it is still freed.
+    std::string finish(error_info& err) noexcept {
+        if (!live(err)) {
+            return std::string();
+        }
+        jazmin_buffer out = detail::empty_buffer();
+        jazmin_error* c_error = nullptr;
+        const jazmin_status status = jazmin_writer_finish(handle_, &out, &c_error);
+        if (!detail::take_status(status, c_error, err)) {
+            return std::string();
+        }
+        return buffer(out).str();
+    }
+
+#if !defined(JAZMIN_NO_EXCEPTIONS)
+    void rows(const char* table, const char* how, const std::uint8_t* data, std::size_t len) {
+        detail::checked_void([&](error_info& e) { rows(table, how, data, len, e); });
+    }
+    void rows(const char* table, const char* how, const std::vector<std::uint8_t>& data) {
+        detail::checked_void([&](error_info& e) { rows(table, how, data, e); });
+    }
+    void csv(const char* table, const char* how, const std::uint8_t* data, std::size_t len, const char* options_json) {
+        detail::checked_void([&](error_info& e) { csv(table, how, data, len, options_json, e); });
+    }
+    void json(const char* table, const char* how, const char* from_path, const std::uint8_t* data, std::size_t len) {
+        detail::checked_void([&](error_info& e) { json(table, how, from_path, data, len, e); });
+    }
+    void xml(const char* table, const char* how, const char* from_path, const std::uint8_t* data, std::size_t len) {
+        detail::checked_void([&](error_info& e) { xml(table, how, from_path, data, len, e); });
+    }
+    void file(const char* file_json, const std::uint8_t* data, std::size_t len, const char* from_path) {
+        detail::checked_void([&](error_info& e) { file(file_json, data, len, from_path, e); });
+    }
+    std::string finish() {
+        return detail::checked([&](error_info& e) { return finish(e); });
+    }
+#endif
+
+private:
+    bool live(error_info& err) noexcept {
+        if (handle_ == nullptr) {
+            err.assign(kind::validation, "the writer is closed");
+            return false;
+        }
+        return true;
+    }
+    jazmin_writer* handle_ = nullptr;
+};
+
+namespace detail {
+// Shared body of create/append/update: each calls its own C function with the same argument shape.
+template <class Fn>
+writer start_write(Fn c_call, const write_options& o, error_info& err) noexcept {
+    jazmin_writer* handle = nullptr;
+    jazmin_error* c_error = nullptr;
+    jazmin_status status =
+        c_call(o.key_c(), o.password_c(), o.secrets_raw(), o.options_c(), &handle, &c_error);
+    if (!take_status(status, c_error, err)) {
+        return writer();
+    }
+    return writer(handle);
+}
+}  // namespace detail
+
+// Starts a new file at path (jazmin_create). options must give the columns (or tables).
+inline writer create(const char* path, const write_options& options, error_info& err) noexcept {
+    return detail::start_write(
+        [&](const char* k, const char* p, const jazmin_secrets* s, const char* o, jazmin_writer** w,
+            jazmin_error** e) { return jazmin_create(path, k, p, s, o, w, e); },
+        options, err);
+}
+
+// Starts an append to the file at path (jazmin_append). options may be default (no members) for a plain insert.
+inline writer append(const char* path, const write_options& options, error_info& err) noexcept {
+    return detail::start_write(
+        [&](const char* k, const char* p, const jazmin_secrets* s, const char* o, jazmin_writer** w,
+            jazmin_error** e) { return jazmin_append(path, k, p, s, o, w, e); },
+        options, err);
+}
+
+// Starts an update of the file at path (jazmin_update). options may be default to write the file again as it is.
+inline writer update(const char* path, const write_options& options, error_info& err) noexcept {
+    return detail::start_write(
+        [&](const char* k, const char* p, const jazmin_secrets* s, const char* o, jazmin_writer** w,
+            jazmin_error** e) { return jazmin_update(path, k, p, s, o, w, e); },
+        options, err);
+}
+
+// A new secret as text (jazmin_generate): what is "key", "accessKey" (owner_key then the file's key), "unlockToken" or
+// "fileUnlockToken" (owner_key null for those).
+inline std::string generate(const char* what, const char* owner_key, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status = jazmin_generate(what, owner_key, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
+// Infers the columns of CSV (jazmin_csv_columns, spec 10.2) from the bytes, or from a file at from_path (data null,
+// len 0). Returns the columns JSON. options_json may be null ({"delimiter", "inferTypes"}).
+inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const char* from_path,
+                               const char* options_json, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status = jazmin_csv_columns(data, len, from_path, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
+// Rewrites the file at path in full (jazmin_compact, spec 11.1), dropping replaced/deleted rows and old versions;
+// returns the result JSON ({"tables", "bytesBefore", "bytesAfter"}). options_json may be null.
+inline std::string compact(const char* path, const char* key, const char* password, const char* options_json,
+                           error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status = jazmin_compact(path, key, password, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
+// Applies a change file (jazmin_apply_changes, spec 7.9) — its `len` bytes at `change` — to the file at path; returns
+// the result JSON ({"sender", "fileChanged", "updated", "added", "deleted", "conflicts", "refused"}). key/password open
+// the file (a shared file takes its owner key); both null for a file with neither. options_json may be null
+// ({"overwrite", "dryRun", "keyId", "receivedAt"}).
+inline std::string apply_changes(const char* path, const std::uint8_t* change, std::size_t len, const char* key,
+                                 const char* password, const char* options_json, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status = jazmin_apply_changes(path, change, len, key, password, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
+// Rotates a file's key or password (jazmin_rotate_key): new_key/new_password are the new secrets (either may be null to
+// keep that one). Returns the result JSON. options_json may be null.
+inline std::string rotate_key(const char* path, const char* key, const char* password, const char* new_key,
+                              const char* new_password, const char* options_json, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status =
+        jazmin_rotate_key(path, key, password, new_key, new_password, options_json, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
+// Rotates the owner key of a shared file (jazmin_rotate_owner_key): the new access keys and tokens are put in `made`
+// (read each with made.get(name)); the returned JSON names them, never the secrets themselves.
+inline std::string rotate_owner_key(const char* path, const char* owner_key, const char* new_owner_key, secrets& made,
+                                    error_info& err) noexcept {
+    if (!made.ensure(err)) {
+        return std::string();
+    }
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status = jazmin_rotate_owner_key(path, owner_key, new_owner_key, made.raw(), &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
+#if !defined(JAZMIN_NO_EXCEPTIONS)
+inline writer create(const char* path, const write_options& options) {
+    return detail::checked([&](error_info& e) { return create(path, options, e); });
+}
+inline writer append(const char* path, const write_options& options) {
+    return detail::checked([&](error_info& e) { return append(path, options, e); });
+}
+inline writer update(const char* path, const write_options& options) {
+    return detail::checked([&](error_info& e) { return update(path, options, e); });
+}
+inline std::string generate(const char* what, const char* owner_key = nullptr) {
+    return detail::checked([&](error_info& e) { return generate(what, owner_key, e); });
+}
+inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const char* from_path = nullptr,
+                               const char* options_json = nullptr) {
+    return detail::checked([&](error_info& e) { return csv_columns(data, len, from_path, options_json, e); });
+}
+inline std::string compact(const char* path, const char* key = nullptr, const char* password = nullptr,
+                           const char* options_json = nullptr) {
+    return detail::checked([&](error_info& e) { return compact(path, key, password, options_json, e); });
+}
+inline std::string apply_changes(const char* path, const std::uint8_t* change, std::size_t len,
+                                 const char* key = nullptr, const char* password = nullptr,
+                                 const char* options_json = nullptr) {
+    return detail::checked(
+        [&](error_info& e) { return apply_changes(path, change, len, key, password, options_json, e); });
+}
+inline std::string rotate_key(const char* path, const char* key, const char* password, const char* new_key,
+                              const char* new_password, const char* options_json = nullptr) {
+    return detail::checked(
+        [&](error_info& e) { return rotate_key(path, key, password, new_key, new_password, options_json, e); });
+}
+inline std::string rotate_owner_key(const char* path, const char* owner_key, const char* new_owner_key,
+                                    secrets& made) {
+    return detail::checked([&](error_info& e) { return rotate_owner_key(path, owner_key, new_owner_key, made, e); });
 }
 #endif  // !JAZMIN_NO_EXCEPTIONS
 

@@ -20,8 +20,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -956,6 +958,17 @@ json perform(const json& test_case, const fs::path& path, bool from_memory) {
     if (op == "open") {
         return result;
     }
+    if (op == "send") {
+        // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
+        json asked = json::object();
+        for (const char* member : {"update", "add", "delete"}) {
+            if (action.contains(member)) {
+                asked[member] = action.at(member);
+            }
+        }
+        reader.write_changes(asked.dump().c_str(), nullptr, nullptr);
+        return result;
+    }
     if (op == "describe") {
         result["describe"] = describe_result(reader, name);
         return result;
@@ -1223,7 +1236,7 @@ bool same(const json& expected, const json& actual) {
 }
 
 // Why a case fails for one file, or empty when it passes.
-std::string failure(const json& test_case, const std::string& file, bool from_memory) {
+std::string failure(const json& test_case, const fs::path& path, bool from_memory) {
     const json expected = resolve(test_case.at("expect"));
     const bool error_if_any = expected.contains("errorIfAny");
     std::string kind;
@@ -1234,7 +1247,7 @@ std::string failure(const json& test_case, const std::string& file, bool from_me
     }
     json actual;
     try {
-        actual = perform(test_case, g_spec / "fixtures" / file, from_memory);
+        actual = perform(test_case, path, from_memory);
     } catch (const jazmin::error& e) {
         const std::string got = kind_of(e);
         if (got == kind) {
@@ -1273,9 +1286,1343 @@ std::vector<fs::path> case_files(const std::string& level) {
     return files;
 }
 
+// =============================== Writing (the write and sequences levels) ===============================
+//
+// The runner writes a case's rows through jazmin.hpp's writer as an Arrow IPC stream, which it builds here with
+// nanoarrow — the encoding side of the decoder the reading levels use. It mirrors rust/jazmin-c/tests/conformance.py:
+// arrow_type / arrow_value / arrow_stream (the value forms are the suite's "Values", spec/conformance/README.md).
+
+void na_ok(int code, const char* what) {
+    if (code != NANOARROW_OK) {
+        throw runner_error(std::string("nanoarrow: ") + what + " failed (" + std::to_string(code) + ")");
+    }
+}
+void na_ok(int code, ArrowError* error, const char* what) {
+    if (code != NANOARROW_OK) {
+        throw runner_error(std::string("nanoarrow: ") + what + ": " + error->message);
+    }
+}
+
+std::vector<std::uint8_t> base64_decode(const std::string& text) {
+    auto sextet = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::vector<std::uint8_t> out;
+    unsigned buffer = 0;  // only the pending low bits are kept, so it never overflows
+    int bits = 0;
+    for (char c : text) {
+        if (c == '=') {
+            break;
+        }
+        const int value = sextet(c);
+        if (value < 0) {
+            continue;  // skip whitespace and the like
+        }
+        buffer = (buffer << 6) | static_cast<unsigned>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFF));
+            buffer &= (1u << bits) - 1;
+        }
+    }
+    return out;
+}
+
+// A stored file's bytes (spec 6.8): its text as UTF-8, its base64, or a unit repeated to a size.
+std::vector<std::uint8_t> stored_bytes(const json& content) {
+    if (content.contains("text")) {
+        const std::string text = content.at("text").get<std::string>();
+        return std::vector<std::uint8_t>(text.begin(), text.end());
+    }
+    if (content.contains("base64")) {
+        return base64_decode(content.at("base64").get<std::string>());
+    }
+    const std::vector<std::uint8_t> unit = base64_decode(content.at("repeat").get<std::string>());
+    const std::size_t size = content.at("size").get<std::size_t>();
+    std::vector<std::uint8_t> out(size);
+    for (std::size_t i = 0; i < size && !unit.empty(); ++i) {
+        out[i] = unit[i % unit.size()];
+    }
+    return out;
+}
+
+std::int64_t to_int(const json& value) {
+    return value.is_string() ? std::stoll(value.get<std::string>()) : value.get<std::int64_t>();
+}
+double to_float(const json& value) {
+    if (value.is_string()) {
+        const std::string s = value.get<std::string>();
+        if (s == "Infinity") return std::numeric_limits<double>::infinity();
+        if (s == "-Infinity") return -std::numeric_limits<double>::infinity();
+        if (s == "NaN") return std::numeric_limits<double>::quiet_NaN();
+        return std::stod(s);
+    }
+    return value.get<double>();
+}
+
+// The nanoarrow type of a column (plain types an Arrow library makes; a decimal as text and a json value as JSON text).
+void build_schema(ArrowSchema* schema, const json& column) {
+    // Each node is initialized with ArrowSchemaInitFromType, as nanoarrow's own writer tests build a schema: a child
+    // allocated by ArrowSchemaAllocateChildren is re-initialized here before its type is set.
+    const std::string type = column.at("type").get<std::string>();
+    if (type == "list") {
+        na_ok(ArrowSchemaInitFromType(schema, NANOARROW_TYPE_LIST), "init list");  // allocates the one child
+        build_schema(schema->children[0], column.at("item"));
+        na_ok(ArrowSchemaSetName(schema->children[0], "item"), "name list item");
+    } else if (type == "object") {
+        const json& fields = column.at("fields");
+        na_ok(ArrowSchemaInitFromType(schema, NANOARROW_TYPE_STRUCT), "init struct");
+        na_ok(ArrowSchemaAllocateChildren(schema, static_cast<std::int64_t>(fields.size())), "allocate fields");
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            build_schema(schema->children[i], fields[i]);
+            na_ok(ArrowSchemaSetName(schema->children[i], fields[i].at("name").get<std::string>().c_str()),
+                  "name field");
+        }
+    } else if (type == "datetime") {
+        ArrowSchemaInit(schema);
+        na_ok(ArrowSchemaSetTypeDateTime(schema, NANOARROW_TYPE_TIMESTAMP, NANOARROW_TIME_UNIT_MILLI, "UTC"),
+              "set timestamp");
+    } else {
+        ArrowType t = NANOARROW_TYPE_STRING;  // string, and a decimal or json value as text
+        if (type == "bool") {
+            t = NANOARROW_TYPE_BOOL;
+        } else if (type == "int") {
+            t = NANOARROW_TYPE_INT64;
+        } else if (type == "float") {
+            t = NANOARROW_TYPE_DOUBLE;
+        } else if (type == "binary") {
+            t = NANOARROW_TYPE_BINARY;
+        }
+        na_ok(ArrowSchemaInitFromType(schema, t), "init scalar");
+    }
+}
+
+// Appends one value (the suite's "Values" form) to the array built for a column, recursing for lists and objects.
+void append_value(ArrowArray* array, const json& column, const json& value) {
+    if (value.is_null()) {
+        na_ok(ArrowArrayAppendNull(array, 1), "append null");
+        return;
+    }
+    const std::string type = column.at("type").get<std::string>();
+    if (type == "int") {
+        na_ok(ArrowArrayAppendInt(array, to_int(value)), "append int");
+    } else if (type == "bool") {
+        na_ok(ArrowArrayAppendInt(array, value.get<bool>() ? 1 : 0), "append bool");
+    } else if (type == "float") {
+        na_ok(ArrowArrayAppendDouble(array, to_float(value)), "append float");
+    } else if (type == "datetime") {
+        na_ok(ArrowArrayAppendInt(array, parse_moment(value.get<std::string>())), "append datetime");
+    } else if (type == "binary") {
+        const std::vector<std::uint8_t> bytes = base64_decode(value.get<std::string>());
+        ArrowBufferView view;
+        view.data.as_uint8 = bytes.data();
+        view.size_bytes = static_cast<std::int64_t>(bytes.size());
+        na_ok(ArrowArrayAppendBytes(array, view), "append binary");
+    } else if (type == "list") {
+        const json& item = column.at("item");
+        for (const json& element : value) {
+            append_value(array->children[0], item, element);
+        }
+        na_ok(ArrowArrayFinishElement(array), "finish list");
+    } else if (type == "object") {
+        const json& fields = column.at("fields");
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const std::string name = fields[i].at("name").get<std::string>();
+            append_value(array->children[i], fields[i], value.contains(name) ? value.at(name) : json(nullptr));
+        }
+        na_ok(ArrowArrayFinishElement(array), "finish object");
+    } else {
+        const std::string text = type == "json" ? value.dump() : value.get<std::string>();
+        ArrowStringView view;
+        view.data = text.data();
+        view.size_bytes = static_cast<std::int64_t>(text.size());
+        na_ok(ArrowArrayAppendString(array, view), "append string");
+    }
+}
+
+// The rows of a table as a whole Arrow IPC stream, with only the columns that some row gives (as arrow_stream does).
+std::vector<std::uint8_t> arrow_stream(const json& all_columns, const json& rows) {
+    std::vector<json> columns;
+    for (const json& column : all_columns) {
+        const std::string name = column.at("name").get<std::string>();
+        bool used = false;
+        for (const json& row : rows) {
+            if (row.contains(name)) {
+                used = true;
+                break;
+            }
+        }
+        if (used) {
+            columns.push_back(column);
+        }
+    }
+    if (columns.empty() && !all_columns.empty()) {
+        columns.push_back(all_columns[0]);
+    }
+
+    ArrowSchema schema;
+    na_ok(ArrowSchemaInitFromType(&schema, NANOARROW_TYPE_STRUCT), "init row schema");
+    na_ok(ArrowSchemaAllocateChildren(&schema, static_cast<std::int64_t>(columns.size())), "allocate columns");
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        build_schema(schema.children[i], columns[i]);
+        na_ok(ArrowSchemaSetName(schema.children[i], columns[i].at("name").get<std::string>().c_str()), "name column");
+    }
+
+    ArrowArray array;
+    ArrowError error;
+    na_ok(ArrowArrayInitFromSchema(&array, &schema, &error), &error, "init array");
+    na_ok(ArrowArrayStartAppending(&array), "start appending");
+    for (const json& row : rows) {
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+            const std::string name = columns[i].at("name").get<std::string>();
+            append_value(array.children[i], columns[i], row.contains(name) ? row.at(name) : json(nullptr));
+        }
+        na_ok(ArrowArrayFinishElement(&array), "finish row");
+    }
+    na_ok(ArrowArrayFinishBuildingDefault(&array, &error), &error, "finish array");
+
+    // Wrap schema + the one array as a stream (both are moved in), and write the IPC bytes to a buffer.
+    ArrowArrayStream stream;
+    na_ok(ArrowBasicArrayStreamInit(&stream, &schema, 1), "init array stream");
+    ArrowBasicArrayStreamSetArray(&stream, 0, &array);
+
+    ArrowBuffer out;
+    ArrowBufferInit(&out);
+    ArrowIpcOutputStream sink;
+    na_ok(ArrowIpcOutputStreamInitBuffer(&sink, &out), "init output stream");
+    ArrowIpcWriter writer;
+    na_ok(ArrowIpcWriterInit(&writer, &sink), "init writer");  // takes ownership of sink
+    ArrowError write_error;
+    const int code = ArrowIpcWriterWriteArrayStream(&writer, &stream, &write_error);
+    std::vector<std::uint8_t> bytes;
+    if (code == NANOARROW_OK) {
+        bytes.assign(out.data, out.data + out.size_bytes);
+    }
+    if (stream.release != nullptr) {
+        stream.release(&stream);
+    }
+    ArrowIpcWriterReset(&writer);
+    ArrowBufferReset(&out);
+    na_ok(code, &write_error, "write array stream");
+    return bytes;
+}
+
+json timed(json grant);  // defined with the sequences helpers below; used by a shared file's grants here
+
+// Writes one write-level case to path through jazmin.hpp (throwing on a refusal, which write_level catches). The stream
+// of each table is cut into pieces of `cut` bytes, as conformance.py cuts it, to exercise the writer's piece handling.
+void write_case(const json& given, const fs::path& path, std::size_t cut) {
+    // The tables: either an explicit list, or one unnamed table from columns/rows/sortedBy.
+    std::vector<json> tables;
+    if (given.contains("tables")) {
+        for (const json& t : resolve(given.at("tables"))) {
+            tables.push_back(resolve(t));
+        }
+    } else {
+        json one = json::object();
+        one["name"] = nullptr;
+        for (const char* member : {"columns", "rows", "sortedBy"}) {
+            if (given.contains(member)) {
+                one[member] = resolve(given.at(member));
+            }
+        }
+        tables.push_back(one);
+    }
+
+    // The file-wide options the C interface takes (no secret ever goes in here).
+    json options = json::object();
+    for (const char* member : {"metadata", "chunkRows", "codec", "kdfIterations"}) {
+        if (given.contains(member)) {
+            options[member] = resolve(given.at(member));
+        }
+    }
+    if (given.contains("tables")) {
+        json list = json::array();
+        for (const json& t : tables) {
+            json o = json::object();
+            for (const char* member : {"name", "columns", "sortedBy"}) {
+                if (t.contains(member)) {
+                    o[member] = t.at(member);
+                }
+            }
+            list.push_back(o);
+        }
+        options["tables"] = list;
+    } else {
+        for (const char* member : {"columns", "sortedBy"}) {
+            if (tables[0].contains(member)) {
+                options[member] = tables[0].at(member);
+            }
+        }
+    }
+
+    // A shared file (README, "Sequences"): its grants, and the locks of masked columns. The access keys and lock
+    // passwords go in as secrets the options name; a grant's time is milliseconds.
+    jazmin::secrets secrets;
+    if (given.contains("access")) {
+        json access = resolve(given.at("access"));
+        if (access.contains("grants")) {
+            for (std::size_t i = 0; i < access.at("grants").size(); ++i) {
+                json& grant = access["grants"][i];
+                const std::string name = "grant " + std::to_string(i);
+                secrets.set(name.c_str(), jazmin::secret(grant.at("key").get<std::string>()));
+                grant["key"] = name;
+                grant = timed(grant);
+            }
+        }
+        options["access"] = access;
+        if (given.contains("locks")) {
+            json locks = json::array();
+            for (const json& lock : given.at("locks")) {
+                const std::string id_text =
+                    lock.at("id").is_string() ? lock.at("id").get<std::string>() : lock.at("id").dump();
+                const std::string name = "lock " + id_text;
+                secrets.set(name.c_str(), jazmin::secret(lock.at("password").get<std::string>()));
+                json with_name = lock;
+                with_name["password"] = name;
+                locks.push_back(with_name);
+            }
+            options["locks"] = locks;
+        }
+    }
+    if (given.contains("edit")) {
+        json package = json::object();
+        package["edit"] = given.at("edit");
+        options["package"] = package;
+    }
+
+    jazmin::write_options write_opts;
+    if (given.contains("key")) {
+        write_opts.key(jazmin::secret(resolve(given.at("key")).get<std::string>()));
+    }
+    if (given.contains("password")) {
+        write_opts.password(jazmin::secret(resolve(given.at("password")).get<std::string>()));
+    }
+    write_opts.with_secrets(secrets);
+    write_opts.options(options.dump());
+
+    jazmin::writer writer = jazmin::create(path.string().c_str(), write_opts);
+    for (const json& t : tables) {
+        if (!t.contains("columns")) {
+            continue;
+        }
+        const std::vector<std::uint8_t> stream =
+            arrow_stream(t.at("columns"), t.contains("rows") ? t.at("rows") : json::array());
+        const bool named = !t.at("name").is_null();
+        const std::string table_name = named ? t.at("name").get<std::string>() : std::string();
+        const char* table = named ? table_name.c_str() : nullptr;
+        for (std::size_t start = 0; start < stream.size(); start += cut) {
+            const std::size_t n = std::min(cut, stream.size() - start);
+            writer.rows(table, "insert", stream.data() + start, n);
+        }
+    }
+    if (given.contains("files")) {
+        for (const json& stored : given.at("files")) {
+            const std::vector<std::uint8_t> data = stored_bytes(resolve(stored.at("content")));
+            json file_json = json::object();
+            for (const char* member : {"path", "type", "groups", "actions", "lock"}) {
+                if (stored.contains(member)) {
+                    file_json[member] = stored.at(member);
+                }
+            }
+            writer.file(file_json.dump().c_str(), data.data(), data.size(), nullptr);
+        }
+    }
+
+    const json done = json::parse(writer.finish());
+    for (std::size_t i = 0; i < tables.size(); ++i) {
+        const std::size_t expected = tables[i].contains("rows") ? tables[i].at("rows").size() : 0;
+        const std::size_t got = done.at(i).at("rowCount").get<std::size_t>();
+        if (got != expected) {
+            throw runner_error("rowCount " + std::to_string(got) + " != " + std::to_string(expected) + " for table " +
+                               std::to_string(i));
+        }
+    }
+}
+
+// The write level: each case written through the wrapper, refused when it says so, else read back through the wrapper
+// as its checks say. Returns (cases, wrong).
+std::pair<int, int> write_level(const std::string& level) {
+    int cases = 0;
+    int wrong = 0;
+    const fs::path folder = fs::temp_directory_path() / ("jazmin-cpp-" + level);
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);  // a clean folder, so the leftover check below is meaningful
+    fs::create_directories(folder);
+    int n = 0;
+    const std::size_t cuts[] = {std::size_t(1) << 20, 1, 7, 64};  // whole, then cut small in turn
+    for (const fs::path& file : case_files(level)) {
+        const json group = read_json_file(file);
+        for (const json& test_case : group.at("cases")) {
+            ++cases;
+            const std::string id = test_case.at("id").get<std::string>();
+            std::string name = id;
+            std::replace(name.begin(), name.end(), '/', '-');
+            const fs::path path = folder / (name + ".jzm");
+            const std::size_t cut = cuts[n++ % 4];
+            const std::string expected_error =
+                test_case.contains("expect") && test_case.at("expect").contains("error")
+                    ? test_case.at("expect").at("error").get<std::string>()
+                    : std::string();
+            bool bad = false;
+            try {
+                write_case(test_case.at("write"), path, cut);
+            } catch (const jazmin::error& e) {
+                const std::string got = kind_of(e);
+                if (got != expected_error) {
+                    std::fprintf(stderr, "%s: refused with a %s error: %s%s\n", id.c_str(), got.c_str(), e.what(),
+                                 expected_error.empty() ? "" : (" (expected " + expected_error + ")").c_str());
+                    ++wrong;
+                }
+                continue;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "%s: runner error: %s\n", id.c_str(), e.what());
+                ++wrong;
+                continue;
+            }
+            if (test_case.contains("expect")) {
+                std::fprintf(stderr, "%s: written, and should have been refused\n", id.c_str());
+                ++wrong;
+                continue;
+            }
+            for (const json& check : test_case.at("checks")) {
+                std::string why;
+                try {
+                    why = failure(check, path, false);
+                } catch (const std::exception& e) {
+                    why = std::string("runner error: ") + e.what();
+                }
+                if (!why.empty()) {
+                    std::fprintf(stderr, "%s %s: %s\n", id.c_str(), check.at("do").dump().c_str(), why.c_str());
+                    bad = true;
+                }
+            }
+            if (bad) {
+                ++wrong;
+            }
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
+// =============================== The sequences level ===============================
+//
+// A sequences case writes a file, then a series of steps change it — appends and updates by the owner, change files
+// made with an access key and applied by the owner, and holds/releases of the file's lock the runner makes as another
+// writer would — and then every check is read back. Mirrors conformance.py sequences_as_written and its helpers.
+
+std::vector<std::uint8_t> to_bytes(const std::string& s) {
+    return std::vector<std::uint8_t>(s.begin(), s.end());
+}
+
+void write_file_bytes(const fs::path& path, const std::vector<std::uint8_t>& data) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
+// A grant as the library takes it: the time it ends in milliseconds, where a case gives it as text.
+json timed(json grant) {
+    if (grant.contains("expires")) {
+        grant["expires"] = parse_moment(grant.at("expires").get<std::string>());
+    }
+    return grant;
+}
+
+// Stored files a step adds or replaces (spec 6.8), written through the open writer.
+void add_files(jazmin::writer& writer, const json& step) {
+    if (!step.contains("addFiles")) {
+        return;
+    }
+    for (const json& stored : step.at("addFiles")) {
+        const std::vector<std::uint8_t> data = stored_bytes(resolve(stored.at("content")));
+        json file_json = json::object();
+        for (const char* member : {"path", "type", "groups", "actions", "lock"}) {
+            if (stored.contains(member)) {
+                file_json[member] = stored.at(member);
+            }
+        }
+        writer.file(file_json.dump().c_str(), data.data(), data.size(), nullptr);
+    }
+}
+
+// An `append` step, by the file's owner: rows inserted, keys granted access, stored files added.
+void append_step(const json& given_case, const json& step, const fs::path& path) {
+    jazmin::secrets secrets;
+    json options = json::object();
+    if (step.contains("grants")) {
+        json grants = resolve(step.at("grants"));
+        for (std::size_t i = 0; i < grants.size(); ++i) {
+            const std::string name = "grant " + std::to_string(i);
+            secrets.set(name.c_str(), jazmin::secret(grants[i].at("key").get<std::string>()));
+            grants[i]["key"] = name;
+            grants[i] = timed(grants[i]);
+        }
+        options["grants"] = grants;
+    }
+    if (step.contains("removeFiles")) {
+        options["removeFiles"] = step.at("removeFiles");
+    }
+    jazmin::write_options wo;
+    if (given_case.contains("key")) {
+        wo.key(jazmin::secret(resolve(given_case.at("key")).get<std::string>()));
+    }
+    if (given_case.contains("password")) {
+        wo.password(jazmin::secret(resolve(given_case.at("password")).get<std::string>()));
+    }
+    wo.with_secrets(secrets);
+    wo.options(options.dump());
+    jazmin::writer writer = jazmin::append(path.string().c_str(), wo);
+    const json inserts = step.contains("insert") ? resolve(step.at("insert")) : json::array();
+    const std::vector<std::uint8_t> stream = arrow_stream(resolve(given_case.at("columns")), inserts);
+    for (std::size_t start = 0; start < stream.size(); start += 11) {
+        writer.rows(nullptr, "insert", stream.data() + start, std::min<std::size_t>(11, stream.size() - start));
+    }
+    add_files(writer, step);
+    const json done = json::parse(writer.finish());
+    if (done.at(0).at("inserted").get<std::size_t>() != inserts.size()) {
+        throw runner_error("append inserted " + done.at(0).at("inserted").dump() + ", not " +
+                           std::to_string(inserts.size()));
+    }
+}
+
+// An `update` step, by the file's owner: rows inserted and deleted, grants added or revoked, masks and locks set, the
+// document's settings given anew, stored files removed.
+void update_step(const json& given_case, const json& step, const fs::path& path) {
+    jazmin::secrets secrets;
+    json options = json::object();
+    json table = json::object();
+    int names = 0;
+    for (const char* member : {"grants", "revoke"}) {
+        if (!step.contains(member)) {
+            continue;
+        }
+        json entries = resolve(step.at(member));
+        const bool is_grants = std::string(member) == "grants";
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const std::string name = "key " + std::to_string(++names);
+            const std::string value = is_grants ? entries[i].at("key").get<std::string>() : entries[i].get<std::string>();
+            secrets.set(name.c_str(), jazmin::secret(value));
+            if (is_grants) {
+                entries[i]["key"] = name;
+                entries[i] = timed(entries[i]);
+            } else {
+                entries[i] = name;
+            }
+        }
+        options[member] = entries;
+    }
+    if (step.contains("delete")) {
+        table["delete"] = resolve(step.at("delete"));
+    }
+    if (step.contains("masks")) {
+        table["masks"] = step.at("masks");  // a mask given or changed; null takes it away
+    }
+    if (!table.empty()) {
+        options["tables"] = json::object({{"", table}});
+    }
+    if (step.contains("edit")) {
+        // conformance.py: {"edit": step["edit"]} when step["edit"] is truthy, else {} (edit turned off).
+        const json& edit = step.at("edit");
+        const bool on = !edit.is_null() && !(edit.is_boolean() && !edit.get<bool>()) &&
+                        !(edit.is_object() && edit.empty()) && !(edit.is_array() && edit.empty());
+        options["package"] = on ? json::object({{"edit", edit}}) : json::object();
+    }
+    if (step.contains("removeFiles")) {
+        options["removeFiles"] = step.at("removeFiles");
+    }
+    if (step.contains("locks")) {
+        json locks = json::array();
+        for (const json& lock : step.at("locks")) {
+            if (lock.contains("password")) {
+                const std::string id_text =
+                    lock.at("id").is_string() ? lock.at("id").get<std::string>() : lock.at("id").dump();
+                const std::string name = "lock " + id_text;
+                secrets.set(name.c_str(), jazmin::secret(lock.at("password").get<std::string>()));
+                json with_name = lock;
+                with_name["password"] = name;
+                locks.push_back(with_name);
+            } else {
+                locks.push_back(lock);
+            }
+        }
+        options["locks"] = locks;
+    }
+    jazmin::write_options wo;
+    if (given_case.contains("key")) {
+        wo.key(jazmin::secret(resolve(given_case.at("key")).get<std::string>()));
+    }
+    if (given_case.contains("password")) {
+        wo.password(jazmin::secret(resolve(given_case.at("password")).get<std::string>()));
+    }
+    wo.with_secrets(secrets);
+    wo.options(options.dump());
+    jazmin::writer writer = jazmin::update(path.string().c_str(), wo);
+    const json inserts = step.contains("insert") ? resolve(step.at("insert")) : json::array();
+    const std::vector<std::uint8_t> stream = arrow_stream(resolve(given_case.at("columns")), inserts);
+    for (std::size_t start = 0; start < stream.size(); start += 13) {
+        writer.rows("", "insert", stream.data() + start, std::min<std::size_t>(13, stream.size() - start));
+    }
+    add_files(writer, step);
+    const json done = json::parse(writer.finish());
+    if (done.at(0).at("inserted").get<std::size_t>() != inserts.size()) {
+        throw runner_error("update inserted " + done.at(0).at("inserted").dump() + ", not " +
+                           std::to_string(inserts.size()));
+    }
+    if (fs::exists(fs::path(path.string() + ".lock"))) {
+        throw runner_error("the lock is not given back");
+    }
+}
+
+// An `apply` step: what applying the change file gave, in the form of the step's expect. A dry run first, which says
+// the same and leaves the file as it was.
+json apply_step(const json& step, const std::vector<std::uint8_t>& change, const fs::path& path, const char* key) {
+    json options = json::object();
+    if (step.value("overwrite", false)) {
+        options["overwrite"] = true;
+    }
+    const std::vector<std::uint8_t> before = read_bytes(path);
+    json done;
+    try {
+        json dry = options;
+        dry["dryRun"] = true;
+        const std::string dry_opts = dry.dump();
+        const json tried = json::parse(jazmin::apply_changes(path.string().c_str(), change.data(), change.size(), key,
+                                                             nullptr, dry_opts.c_str()));
+        if (read_bytes(path) != before) {
+            throw runner_error("a dry run changed the file");
+        }
+        const std::string real_opts = options.empty() ? std::string() : options.dump();
+        done = json::parse(jazmin::apply_changes(path.string().c_str(), change.data(), change.size(), key, nullptr,
+                                                 real_opts.empty() ? nullptr : real_opts.c_str()));
+        if (!same(tried, done)) {
+            throw runner_error("a dry run said something other than the real apply");
+        }
+    } catch (const jazmin::error& e) {
+        if (read_bytes(path) != before) {
+            throw runner_error("a change file that was refused changed the file");
+        }
+        return json::object({{"error", kind_of(e)}});
+    }
+    for (const char* member : {"sender", "fileChanged", "updated", "added", "deleted", "conflicts", "refused"}) {
+        if (!done.contains(member)) {
+            throw runner_error("apply result is missing " + std::string(member));
+        }
+    }
+    if (fs::exists(fs::path(path.string() + ".lock"))) {
+        throw runner_error("the lock is not given back");
+    }
+    return json::object({{"updated", done.at("updated")},
+                         {"added", done.at("added")},
+                         {"deleted", done.at("deleted")},
+                         {"conflicts", done.at("conflicts").size()},
+                         {"refused", done.at("refused").size()}});
+}
+
+// A refused step leaves the file as it was and nothing of a writer's own beside it (spec 11, 11.2). Returns a reason it
+// did not, or empty.
+std::string refusal_kept(const fs::path& path, const fs::path& lock_path, const std::vector<std::uint8_t>& before,
+                         const std::optional<std::string>& held, const std::string& label) {
+    if (read_bytes(path) != before) {
+        return label + " changed the file";
+    }
+    const std::string base = path.filename().string();
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        const std::string name = entry.path().filename().string();
+        if (name != base && name != base + ".lock" && name.rfind(base, 0) == 0) {
+            return label + " left " + name + " beside the file";
+        }
+    }
+    if (!held.has_value()) {
+        if (fs::exists(lock_path)) {
+            return label + " left a lock file";
+        }
+    } else if (read_bytes(lock_path) != to_bytes(held.value())) {
+        return label + " changed the lock file";
+    }
+    return std::string();
+}
+
+std::pair<int, int> sequences_level(const std::string& level) {
+    int cases = 0;
+    int wrong = 0;
+    const fs::path folder = fs::temp_directory_path() / ("jazmin-cpp-" + level);
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+    int n = 0;
+    for (const fs::path& file : case_files(level)) {
+        const json group = read_json_file(file);
+        for (const json& test_case : group.at("cases")) {
+            ++cases;
+            const int idx = n++;
+            const std::string id = test_case.at("id").get<std::string>();
+            const fs::path path = folder / (std::to_string(idx) + ".jzm");
+            const fs::path lock_path = fs::path(path.string() + ".lock");
+            try {
+                write_case(test_case.at("write"), path, idx % 2 == 0 ? (std::size_t(1) << 20) : 5);
+            } catch (const jazmin::error& e) {
+                std::fprintf(stderr, "%s: refused with a %s error: %s\n", id.c_str(), kind_of(e).c_str(), e.what());
+                ++wrong;
+                continue;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "%s: runner error: %s\n", id.c_str(), e.what());
+                ++wrong;
+                continue;
+            }
+
+            std::map<std::string, std::vector<std::uint8_t>> change_files;
+            std::optional<std::string> held;  // the text a hold step wrote into <path>.lock; empty when none
+            std::string stopped;
+            try {
+                for (const json& entry : test_case.value("steps", json::array())) {
+                    for (auto it = entry.begin(); it != entry.end() && stopped.empty(); ++it) {
+                        const std::string kind = it.key();
+                        const json& step = it.value();
+                        if (kind == "hold") {
+                            write_file_bytes(lock_path, to_bytes(step.at("text").get<std::string>()));
+                            held = step.at("text").get<std::string>();
+                        } else if (kind == "release") {
+                            if (read_bytes(lock_path) != to_bytes(held.value_or(std::string()))) {
+                                stopped = "the lock file changed before release";
+                                break;
+                            }
+                            fs::remove(lock_path);
+                            held.reset();
+                        } else if (kind == "change") {
+                            const json rs = resolve(step);
+                            jazmin::open_options oo;
+                            oo.no_access_state();
+                            oo.key(jazmin::secret(rs.at("key").get<std::string>()));
+                            jazmin::reader reader = jazmin::open(path.string(), oo);
+                            json asked = json::object();
+                            for (const char* member : {"update", "add", "delete"}) {
+                                if (rs.contains(member)) {
+                                    asked[member] = rs.at(member);
+                                }
+                            }
+                            change_files[step.at("id").dump()] = reader.write_changes(asked.dump().c_str(), nullptr,
+                                                                                      nullptr).bytes();
+                        } else if (kind == "apply") {
+                            // `refused` is a count for a normal apply, and the string "another-writer" for the one case
+                            // where another writer holds the lock.
+                            const json& expect = step.at("expect");
+                            const bool refused_another = expect.contains("refused") &&
+                                                         expect.at("refused").is_string() &&
+                                                         expect.at("refused").get<std::string>() == "another-writer";
+                            const std::vector<std::uint8_t> before = refused_another ? read_bytes(path)
+                                                                                     : std::vector<std::uint8_t>();
+                            const std::string owner = resolve(test_case.at("write").at("key")).get<std::string>();
+                            const json got = apply_step(step, change_files.at(step.at("change").dump()), path,
+                                                        owner.c_str());
+                            if (refused_another) {
+                                stopped = !got.contains("error")
+                                              ? ("applying " + step.at("change").dump() + " was not refused")
+                                              : refusal_kept(path, lock_path, before, held,
+                                                             "applying " + step.at("change").dump());
+                            } else if (!same(step.at("expect"), got)) {
+                                stopped = "applying " + step.at("change").dump() + " gave " + got.dump() + ", not " +
+                                          step.at("expect").dump();
+                            }
+                        } else {  // append or update
+                            const bool refuse = step.contains("expect");
+                            const std::vector<std::uint8_t> before = refuse ? read_bytes(path)
+                                                                            : std::vector<std::uint8_t>();
+                            try {
+                                if (kind == "append") {
+                                    append_step(test_case.at("write"), step, path);
+                                } else {
+                                    update_step(test_case.at("write"), step, path);
+                                }
+                            } catch (const jazmin::error& e) {
+                                if (!refuse) {
+                                    throw;
+                                }
+                                const json& expect = step.at("expect");
+                                const bool another = expect.contains("refused") && expect.at("refused").is_string() &&
+                                                     expect.at("refused").get<std::string>() == "another-writer";
+                                if (!another) {
+                                    const json got = json::object({{"error", kind_of(e)}});
+                                    if (!same(step.at("expect"), got)) {
+                                        stopped = kind + " refused with " + got.dump() + ", not " +
+                                                  step.at("expect").dump();
+                                        break;
+                                    }
+                                }
+                                stopped = refusal_kept(path, lock_path, before, held, kind);
+                                continue;
+                            }
+                            if (refuse) {
+                                stopped = kind + " was not refused, expected " + step.at("expect").dump();
+                            }
+                        }
+                    }
+                    if (!stopped.empty()) {
+                        break;
+                    }
+                }
+            } catch (const jazmin::error& e) {
+                stopped = "a step is refused with a " + kind_of(e) + " error: " + e.what();
+            } catch (const std::exception& e) {
+                stopped = std::string("runner error: ") + e.what();
+            }
+            if (!stopped.empty()) {
+                std::fprintf(stderr, "%s: %s\n", id.c_str(), stopped.c_str());
+                ++wrong;
+                continue;
+            }
+            bool bad = false;
+            for (const json& check : test_case.at("checks")) {
+                std::string why;
+                try {
+                    why = failure(check, path, false);
+                } catch (const std::exception& e) {
+                    why = std::string("runner error: ") + e.what();
+                }
+                if (!why.empty()) {
+                    std::fprintf(stderr, "%s %s: %s\n", id.c_str(), check.at("do").dump().c_str(), why.c_str());
+                    bad = true;
+                }
+            }
+            if (bad) {
+                ++wrong;
+            }
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
+// =============================== The CSV vectors (spec/conformance/csv.json) ===============================
+//
+// What CSV text gives when read into a file, and the CSV text that files give. Mirrors conformance.py csv_read /
+// csv_vectors. The reference libraries word a few refusals differently; the vectors carry the JavaScript library's
+// words, and own_words gives this library's (the C core's) for the same refusal.
+
+std::string own_words(const std::string& words) {
+    static const std::map<std::string, std::string> table = {
+        {"The CSV delimiter is one character", "options_json: delimiter is not one character"},
+        {"The line end of CSV is \"\\r\\n\", \"\\n\" or \"\\r\"",
+         "options_json: newline is not \"\\r\\n\", \"\\n\" or \"\\r\""},
+        {"limit must be a whole number that is not negative", "query_json: limit is not a whole number from 0"},
+        {"offset must be a whole number that is not negative", "query_json: offset is not a whole number from 0"},
+    };
+    const auto it = table.find(words);
+    return it != table.end() ? it->second : words;
+}
+
+std::vector<std::uint8_t> from_hex(const std::string& hex) {
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0;
+    };
+    std::vector<std::uint8_t> out;
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<std::uint8_t>((nibble(hex[i]) << 4) | nibble(hex[i + 1])));
+    }
+    return out;
+}
+
+// The error of a refusal in the vectors' own form: the message for a validation error, else "a <kind> error: <message>".
+json csv_error(const jazmin::error& e) {
+    const std::string kind = kind_of(e);
+    if (kind == "validation") {
+        return json::object({{"error", std::string(e.what())}});
+    }
+    return json::object({{"error", "a " + kind + " error: " + e.what()}});
+}
+
+// What the library makes of a `reads` entry: the columns and rows of the file its text makes, and that file as CSV
+// again; or the error. The text is given `cut` bytes at a time.
+json csv_read(const json& entry, const fs::path& path, std::size_t cut) {
+    const std::vector<std::uint8_t> data = entry.contains("hex") ? from_hex(entry.at("hex").get<std::string>())
+                                                                  : to_bytes(entry.at("csv").get<std::string>());
+    json options = json::object();
+    if (entry.contains("delimiter")) {
+        options["delimiter"] = entry.at("delimiter");
+    }
+    const std::string options_json = options.empty() ? std::string() : options.dump();
+    json done;
+    try {
+        json columns;
+        const std::string name = entry.at("name").get<std::string>();
+        if (name.rfind("columns given", 0) == 0) {
+            columns = entry.at("columns");
+            if (entry.contains("written")) {  // the answer's columns are the ones given, each nullable
+                json each = json::array();
+                for (const json& c : columns) {
+                    each.push_back(json::object({{"name", c.at("name")}, {"type", c.at("type")}}));
+                }
+                columns = each;
+            }
+        } else {
+            json inferred = options;
+            if (entry.contains("inferTypes")) {
+                inferred["inferTypes"] = entry.at("inferTypes");
+            }
+            const std::string inferred_json = inferred.empty() ? std::string() : inferred.dump();
+            columns = json::parse(jazmin::csv_columns(data.data(), data.size(), nullptr,
+                                                      inferred_json.empty() ? nullptr : inferred_json.c_str()));
+        }
+        json create_opts = json::object();
+        create_opts["columns"] = columns;
+        jazmin::write_options wo;
+        wo.options(create_opts.dump());
+        jazmin::writer writer = jazmin::create(path.string().c_str(), wo);
+        const char* opts_c = options_json.empty() ? nullptr : options_json.c_str();
+        for (std::size_t start = 0; start < data.size(); start += cut) {
+            writer.csv(nullptr, "insert", data.data() + start, std::min(cut, data.size() - start), opts_c);
+        }
+        writer.csv(nullptr, "insert", nullptr, 0, nullptr);  // end the text
+        done = json::parse(writer.finish());
+    } catch (const jazmin::error& e) {
+        return csv_error(e);
+    }
+    jazmin::reader reader = jazmin::open(path.string());
+    const table_view tv = load_table(reader, std::nullopt);
+    json columns = json::array();
+    for (const json& c : tv.table.at("columns")) {
+        columns.push_back(json::object({{"name", c.at("name")}, {"type", c.at("type")}, {"nullable", c.at("nullable")}}));
+    }
+    const std::vector<std::uint8_t> back = reader.export_csv(jazmin::query(), jazmin::csv_options()).read_all();
+    json answer = json::object();
+    answer["columns"] = columns;
+    answer["rows"] = done.at(0).at("rowCount");
+    answer["written"] = std::string(back.begin(), back.end());
+    return answer;
+}
+
+std::pair<int, int> csv_level(const std::string&) {
+    const json vectors = read_json_file(g_spec / "conformance" / "csv.json");
+    int cases = 0;
+    int wrong = 0;
+
+    json reads = vectors.at("reads");
+    for (const json& entry : vectors.at("bytes")) {
+        reads.push_back(entry);
+    }
+    int not_utf8 = 0;
+    for (const json& entry : vectors.at("bytes")) {
+        if (entry.value("error", std::string()) == "CSV is not UTF-8 text") {
+            ++not_utf8;
+        }
+    }
+    if (not_utf8 < 94) {
+        std::fprintf(stderr, "csv: the files that are not UTF-8 are not in the vectors (%d)\n", not_utf8);
+        ++wrong;
+    }
+
+    const fs::path folder = fs::temp_directory_path() / "jazmin-cpp-csv";
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+    const std::size_t smalls[] = {1, 2, 3, 7};
+    for (std::size_t n = 0; n < reads.size(); ++n) {
+        const json& entry = reads[n];
+        ++cases;
+        json expected = json::object();
+        for (const char* member : {"columns", "rows", "written", "error"}) {
+            if (entry.contains(member)) {
+                expected[member] = entry.at(member);
+            }
+        }
+        if (expected.contains("error")) {
+            expected = json::object({{"error", own_words(expected.at("error").get<std::string>())}});
+        }
+        bool bad = false;
+        for (std::size_t cut : {std::size_t(1) << 20, smalls[n % 4]}) {  // whole, and cut small in turn
+            const fs::path path = folder / ("read-" + std::to_string(n) + "-" + std::to_string(cut) + ".jzm");
+            json answer;
+            try {
+                answer = csv_read(entry, path, cut);
+            } catch (const std::exception& e) {
+                answer = json::object({{"error", std::string("runner error: ") + e.what()}});
+            }
+            if (!same(expected, answer)) {
+                std::fprintf(stderr, "csv read '%s' (%zu bytes at a time): %s, expected %s\n",
+                             entry.at("name").get<std::string>().c_str(), cut, shorten(answer).c_str(),
+                             shorten(expected).c_str());
+                bad = true;
+            }
+            if (answer.contains("error") && fs::exists(path)) {
+                std::fprintf(stderr, "csv read '%s': a file is left of text that was refused\n",
+                             entry.at("name").get<std::string>().c_str());
+                bad = true;
+            }
+        }
+        if (bad) {
+            ++wrong;
+        }
+    }
+    for (const auto& dirent : fs::directory_iterator(folder)) {
+        if (dirent.path().extension() != ".jzm") {
+            std::fprintf(stderr, "csv: left beside the files: %s\n", dirent.path().filename().string().c_str());
+            ++wrong;
+        }
+    }
+
+    int refused = 0;
+    for (const json& entry : vectors.at("writes")) {
+        ++cases;
+        if (entry.contains("error")) {
+            ++refused;
+        }
+        const std::optional<std::string> table =
+            entry.contains("table") ? std::optional<std::string>(entry.at("table").get<std::string>()) : std::nullopt;
+        jazmin::query q = query_of(entry, table);
+        jazmin::csv_options opts;
+        if (entry.contains("delimiter")) {
+            opts.delimiter(entry.at("delimiter").get<std::string>());
+        }
+        if (entry.contains("newline")) {
+            opts.newline(entry.at("newline").get<std::string>());
+        }
+        json answer;
+        try {
+            std::vector<std::uint8_t> held;
+            jazmin::reader reader =
+                open_fixture(g_spec / "fixtures" / entry.at("fixture").get<std::string>(), json::object(), false, held);
+            const std::vector<std::uint8_t> bytes = reader.export_csv(q, opts).read_all();
+            answer = json::object({{"csv", std::string(bytes.begin(), bytes.end())}});
+        } catch (const jazmin::error& e) {
+            answer = csv_error(e);
+        }
+        const json expected = entry.contains("error")
+                                  ? json::object({{"error", own_words(entry.at("error").get<std::string>())}})
+                                  : json::object({{"csv", entry.at("csv")}});
+        if (!same(expected, answer)) {
+            std::fprintf(stderr, "csv write: %s, expected %s\n", shorten(answer).c_str(), shorten(expected).c_str());
+            ++wrong;
+        }
+    }
+    if (refused < 15) {
+        std::fprintf(stderr, "csv: %d entries of writes are refused: the vectors have at least 15\n", refused);
+        ++wrong;
+    }
+
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
+// =============================== rotate and compact (self-checks over copies of the fixtures) ================
+//
+// These mirror conformance.py new_keys (jazmin_rotate_key / jazmin_rotate_owner_key) and compact (jazmin_compact):
+// they run against copies of the fixtures rather than case files, so each is its own "level".
+
+std::uint64_t rows_of(const fs::path& path, const json& open) {
+    std::vector<std::uint8_t> held;
+    jazmin::reader reader = open_fixture(path, open, false, held);
+    return reader.count();
+}
+
+// What a key reads of a file: each table's name, column names and rows as the suite writes them; or, if no key opens
+// it, the kind of the error (a string).
+json seen(const fs::path& path, const json& open) {
+    std::vector<std::uint8_t> held;
+    try {
+        jazmin::reader reader = open_fixture(path, open, false, held);
+        const json file = json::parse(reader.describe_json("file"));
+        json out = json::array();
+        for (const json& t : file.at("tables")) {
+            const json raw_name = t.contains("name") ? t.at("name") : json(nullptr);
+            const std::optional<std::string> qname =
+                raw_name.is_string() && !raw_name.get<std::string>().empty()
+                    ? std::optional<std::string>(raw_name.get<std::string>())
+                    : std::nullopt;
+            json names = json::array();
+            for (const json& c : t.at("columns")) {
+                names.push_back(c.at("name"));
+            }
+            const std::map<std::string, json> columns = columns_by_name(t);
+            jazmin::stream rows = reader.query(query_of(json::object(), qname));
+            out.push_back(json::array({raw_name, names, decode_rows(rows.read_all(), columns)}));
+        }
+        return out;
+    } catch (const jazmin::error& e) {
+        return json(kind_of(e));
+    }
+}
+
+// The id of an access key that opens the file (no unlock token, time not passed); empty if none.
+std::string key_id(const fs::path& path, const std::string& key) {
+    std::vector<std::uint8_t> held;
+    try {
+        jazmin::reader reader = open_fixture(path, json::object({{"key", key}}), false, held);
+        const json access = json::parse(reader.describe_json("access"));
+        return access.is_null() ? std::string() : access.at("keyId").get<std::string>();
+    } catch (const jazmin::error&) {
+        return std::string();
+    }
+}
+
+json grants_of(const fs::path& path, const std::string& owner) {
+    std::vector<std::uint8_t> held;
+    jazmin::reader reader = open_fixture(path, json::object({{"key", owner}}), false, held);
+    return json::parse(reader.describe_json("access")).at("grants");
+}
+
+std::pair<int, int> compact_level(const std::string&) {
+    const json keys = read_json_file(g_spec / "fixtures" / "keys.json");
+    int cases = 0;
+    int wrong = 0;
+    const fs::path folder = fs::temp_directory_path() / "jazmin-cpp-compact";
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+
+    // A plain file: no key, no options. The size is read while the lock is held.
+    ++cases;
+    const fs::path plain = folder / "plain.jzm";
+    fs::copy_file(g_spec / "fixtures" / "js-plain.jzm", plain, fs::copy_options::overwrite_existing);
+    const std::uintmax_t before = fs::file_size(plain);
+    const json done = json::parse(jazmin::compact(plain.string().c_str()));
+    if (done.at("tables").size() != 1 || !done.at("tables")[0].at("table").get<std::string>().empty() ||
+        done.at("tables")[0].at("rowCount").get<std::uint64_t>() != 500) {
+        std::fprintf(stderr, "compact: a plain file's tables were %s, not one table of 500 rows\n",
+                     done.at("tables").dump().c_str());
+        ++wrong;
+    }
+    if (done.at("bytesBefore").get<std::uintmax_t>() != before ||
+        done.at("bytesAfter").get<std::uintmax_t>() != fs::file_size(plain)) {
+        std::fprintf(stderr, "compact: the sizes are not the file's size before and after\n");
+        ++wrong;
+    }
+    if (rows_of(plain, json::object()) != 500) {
+        std::fprintf(stderr, "compact: a plain file did not read 500 rows afterwards\n");
+        ++wrong;
+    }
+
+    // A password file, with a write option: opened by its password and read back by it.
+    ++cases;
+    const fs::path secret = folder / "pw.jzm";
+    fs::copy_file(g_spec / "fixtures" / "js-password.jzm", secret, fs::copy_options::overwrite_existing);
+    const std::string password = keys.at("password").get<std::string>();
+    const json done2 =
+        json::parse(jazmin::compact(secret.string().c_str(), nullptr, password.c_str(), "{\"compactIndexes\": true}"));
+    if (done2.at("tables")[0].at("rowCount").get<std::uint64_t>() != 500 ||
+        done2.at("bytesAfter").get<std::uintmax_t>() == 0) {
+        std::fprintf(stderr, "compact: a password file gave %s / %s\n", done2.at("tables").dump().c_str(),
+                     done2.at("bytesAfter").dump().c_str());
+        ++wrong;
+    }
+    if (rows_of(secret, json::object({{"password", password}})) != 500) {
+        std::fprintf(stderr, "compact: a password file did not read 500 rows afterwards\n");
+        ++wrong;
+    }
+
+    // An option that an update takes but a compaction does not is refused before the lock.
+    ++cases;
+    try {
+        jazmin::compact(plain.string().c_str(), nullptr, nullptr, "{\"removeTables\": [\"x\"]}");
+        std::fprintf(stderr, "compact: a row/share option was not refused\n");
+        ++wrong;
+    } catch (const jazmin::error&) {
+    }
+
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {cases, wrong};
+}
+
+std::pair<int, int> rotate_level(const std::string&) {
+    const json keys = read_json_file(g_spec / "fixtures" / "keys.json");
+    const std::vector<std::string> people = {keys.at("bob").get<std::string>(), keys.at("sally").get<std::string>(),
+                                             keys.at("carol").get<std::string>(), keys.at("erin").get<std::string>()};
+    const std::string new_key = jazmin::generate("key");
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr)) * 1000;
+    int rekeyed = 0, owners = 0, followed = 0, wrong = 0;
+
+    const fs::path folder = fs::temp_directory_path() / "jazmin-cpp-keys";
+    std::error_code make_ec;
+    fs::remove_all(folder, make_ec);
+    fs::create_directories(folder);
+
+    std::vector<fs::path> fixtures;
+    for (const auto& dirent : fs::directory_iterator(g_spec / "fixtures")) {
+        if (dirent.path().extension() == ".jzm") {
+            fixtures.push_back(dirent.path());
+        }
+    }
+    std::sort(fixtures.begin(), fixtures.end());
+
+    for (const fs::path& fixture : fixtures) {
+        const std::string name = fixture.filename().string();
+        const fs::path path = folder / fixture.filename();
+        fs::copy_file(fixture, path, fs::copy_options::overwrite_existing);
+        json before = seen(path, json::object({{"key", keys.at("key")}}));
+        json opened_with = json::object({{"key", keys.at("key")}});
+        if (before == json("key")) {
+            before = seen(path, json::object({{"password", keys.at("password")}}));
+            opened_with = json::object({{"password", keys.at("password")}});
+        }
+        if (before.is_string()) {
+            continue;  // no key opens it (a file with none, or one made to be refused)
+        }
+        bool shared = false;
+        {
+            std::vector<std::uint8_t> held;
+            jazmin::reader reader = open_fixture(path, opened_with, false, held);
+            shared = !json::parse(reader.describe_json("access")).is_null();
+        }
+        if (!shared) {
+            // Another key, then a password, then what opened it at first: the rows are those there were each time.
+            const std::vector<json> turns = {json::object({{"key", new_key}}),
+                                             json::object({{"password", "battery staple"}}), opened_with};
+            for (const json& opens : turns) {
+                const char* okey =
+                    opens.contains("key") ? opens.at("key").get_ref<const std::string&>().c_str() : nullptr;
+                const char* opw =
+                    opens.contains("password") ? opens.at("password").get_ref<const std::string&>().c_str() : nullptr;
+                const char* wkey =
+                    opened_with.contains("key") ? opened_with.at("key").get_ref<const std::string&>().c_str() : nullptr;
+                const char* wpw = opened_with.contains("password")
+                                      ? opened_with.at("password").get_ref<const std::string&>().c_str()
+                                      : nullptr;
+                const char* rounds = opens.contains("password") ? "{\"kdfIterations\": 1000}" : nullptr;
+                const json done = json::parse(jazmin::rotate_key(path.string().c_str(), wkey, wpw, okey, opw, rounds));
+                if (!same(json::object({{"bytes", fs::file_size(path)}}), done)) {
+                    std::fprintf(stderr, "new key [%s]: the answer is %s\n", name.c_str(), done.dump().c_str());
+                    ++wrong;
+                }
+                if (!same(before, seen(path, opens))) {
+                    std::fprintf(stderr, "new key [%s]: the rows are not those there were, with a new key/password\n",
+                                 name.c_str());
+                    ++wrong;
+                }
+                if (seen(path, opened_with) != json("key")) {
+                    std::fprintf(stderr, "new key [%s]: what opened the file before still opens it\n", name.c_str());
+                    ++wrong;
+                }
+                opened_with = opens;
+            }
+            ++rekeyed;
+            continue;
+        }
+        // A shared file: a new owner key, and the access keys and tokens that go with it.
+        const json grants = grants_of(path, keys.at("key").get<std::string>());
+        json lasting = json::array();
+        for (const json& g : grants) {
+            if (!g.contains("expires") || parse_moment(g.at("expires").get<std::string>()) > now) {
+                lasting.push_back(g);
+            }
+        }
+        // What each person's key read, under its key id.
+        std::map<std::string, std::pair<std::string, json>> read_by;
+        for (const std::string& key : people) {
+            const std::string kid = key_id(path, key);
+            if (!kid.empty()) {
+                read_by[kid] = {key, seen(path, json::object({{"key", key}}))};
+            }
+        }
+        jazmin::secrets made;
+        const std::string raw = jazmin::rotate_owner_key(path.string().c_str(),
+                                                         keys.at("key").get<std::string>().c_str(), nullptr, made);
+        for (const char* mark : {"jzk1-", "jza1-", "jzu1-"}) {
+            if (raw.find(mark) != std::string::npos) {
+                std::fprintf(stderr, "new owner key [%s]: a key or a token is in the answer\n", name.c_str());
+                ++wrong;
+                break;
+            }
+        }
+        const json answer = json::parse(raw);
+        const std::string owner = made.get(answer.at("ownerKey").get<std::string>().c_str()).str();
+        json previous = json::array();
+        json lasting_ids = json::array();
+        for (const json& k : answer.at("accessKeys")) {
+            previous.push_back(k.at("previous"));
+        }
+        for (const json& g : lasting) {
+            lasting_ids.push_back(g.at("keyId"));
+        }
+        if (previous != lasting_ids) {
+            std::fprintf(stderr, "new owner key [%s]: the keys are not those of the grants whose time has not passed\n",
+                         name.c_str());
+            ++wrong;
+            continue;
+        }
+        if (!same(before, seen(path, json::object({{"key", owner}}))) ||
+            seen(path, json::object({{"key", keys.at("key")}})) != json("key")) {
+            std::fprintf(stderr, "new owner key [%s]: the new owner key does not read what the old did, or the old opens it\n",
+                         name.c_str());
+            ++wrong;
+        }
+        // The owner's list: each grant as it was, under its new key's id.
+        std::map<std::string, std::string> ids;
+        for (const json& k : answer.at("accessKeys")) {
+            ids[k.at("previous").get<std::string>()] = k.at("keyId").get<std::string>();
+        }
+        json remapped = json::array();
+        for (const json& g : lasting) {
+            json copy = g;
+            copy["keyId"] = ids.at(g.at("keyId").get<std::string>());
+            remapped.push_back(copy);
+        }
+        if (!same(remapped, grants_of(path, owner))) {
+            std::fprintf(stderr, "new owner key [%s]: a grant is not as it was\n", name.c_str());
+            ++wrong;
+        }
+        for (const json& fresh : answer.at("accessKeys")) {
+            const std::string prev = fresh.at("previous").get<std::string>();
+            const json& grant = *std::find_if(lasting.begin(), lasting.end(), [&](const json& g) {
+                return g.at("keyId").get<std::string>() == prev;
+            });
+            const bool meta_ok = fresh.value("label", json()) == grant.value("label", json()) &&
+                                 fresh.at("mode") == grant.at("mode") &&
+                                 fresh.value("expires", json()) == grant.value("expires", json());
+            if (!meta_ok) {
+                std::fprintf(stderr, "new owner key [%s]: a key's label, kind or time is not its grant's\n",
+                             name.c_str());
+                ++wrong;
+            }
+            if (fresh.contains("unlockToken") != (fresh.at("mode").get<std::string>() == "online")) {
+                std::fprintf(stderr, "new owner key [%s]: an online key has no new token, or another key has one\n",
+                             name.c_str());
+                ++wrong;
+            }
+            if (read_by.find(prev) == read_by.end()) {
+                continue;  // an online key, or one of no person of keys.json
+            }
+            const std::string old = read_by.at(prev).first;
+            const json& read = read_by.at(prev).second;
+            const std::string key = made.get(fresh.at("key").get<std::string>().c_str()).str();
+            if (!same(read, seen(path, json::object({{"key", key}}))) ||
+                same(read, seen(path, json::object({{"key", old}})))) {
+                std::fprintf(stderr, "new owner key [%s]: a new access key does not read what the old did, or the old does\n",
+                             name.c_str());
+                ++wrong;
+            }
+            ++followed;
+        }
+        ++owners;
+    }
+    for (const auto& dirent : fs::directory_iterator(folder)) {
+        if (dirent.path().extension() != ".jzm") {
+            std::fprintf(stderr, "new keys: left beside the files: %s\n", dirent.path().filename().string().c_str());
+            ++wrong;
+        }
+    }
+    std::fprintf(stdout, "  rotate: %d files rekeyed, %d shared files given a new owner key, %d grants followed\n",
+                 rekeyed, owners, followed);
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    return {rekeyed + owners, wrong};
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // so progress survives an abort in a crashing level
     if (argc < 2) {
         std::fprintf(stderr, "usage: conformance <spec dir> [level ...]\n");
         return 2;
@@ -1293,6 +2640,17 @@ int main(int argc, char** argv) {
 
     int failures = 0;
     for (const std::string& level : levels) {
+        if (level == "write" || level == "sequences" || level == "csv" || level == "compact" || level == "rotate") {
+            const std::pair<int, int> result = level == "write"       ? write_level(level)
+                                                : level == "sequences" ? sequences_level(level)
+                                                : level == "csv"       ? csv_level(level)
+                                                : level == "compact"   ? compact_level(level)
+                                                                       : rotate_level(level);
+            std::fprintf(stdout, "level %s: %d of %d cases pass\n", level.c_str(), result.first - result.second,
+                         result.first);
+            failures += result.second;
+            continue;
+        }
         int cases = 0;
         int wrong = 0;
         for (const fs::path& file : case_files(level)) {
@@ -1305,7 +2663,7 @@ int main(int argc, char** argv) {
                     const std::string fixture = fixtures[i].get<std::string>();
                     std::string why;
                     try {
-                        why = failure(test_case, fixture, i % 2 == 1);
+                        why = failure(test_case, g_spec / "fixtures" / fixture, i % 2 == 1);
                     } catch (const std::exception& e) {
                         why = std::string("runner error: ") + e.what();
                     }

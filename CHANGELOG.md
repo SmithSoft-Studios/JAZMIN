@@ -32,6 +32,20 @@ numbers: their releases are under "Python package" and "Java library" headings.
   against the C interface's ~212 ms and +9.6 MB). Writing (`jazmin.hpp` step 3) and the Arrow convenience header
   (`jazmin_arrow.hpp`, step 4) are still to come. **New binding over the existing C interface — no format or crypto
   change.**
+- **C++: a writing binding (`jazmin.hpp`), `#572` step 3, work in progress.** The header now writes too: RAII
+  `writer` and `secrets`, `create` / `append` / `update` taking `write_options` (`key` / `password` / `with_secrets`
+  and the write's options as JSON text), `rows` (an Arrow IPC stream), `csv` / `json` / `xml` (a whole document, or
+  streamed from a file), `file` (a stored file) and `finish`; the free `generate`, `compact`, `rotate_key`,
+  `rotate_owner_key`, `csv_columns` and `apply_changes`, and `reader.write_changes`. It writes exactly what the other
+  libraries write: the conformance suite's `write` and `sequences` levels, the CSV vectors (`spec/conformance/csv.json`),
+  and key rotation and compaction all run **through the header**, alongside the reading levels, clean under
+  AddressSanitizer and UndefinedBehaviorSanitizer. A worked example ([`cpp/examples/quickstart.cpp`](cpp/examples/quickstart.cpp))
+  writes a file and reads it back with no Arrow library, and is built and run in CI; a CI interop check has the C++
+  binding write a file and the JavaScript and .NET libraries read it back and check its rows; [USER-GUIDE §32](docs/USER-GUIDE.md)
+  is the guide. Fixed along the way: the wrapper dropped the C error *message* (not the kind) from a writer or free
+  call, because the call and the error-pointer argument were read in an unspecified order — the message now comes
+  through for every refusal. The Arrow convenience header (`jazmin_arrow.hpp`, step 4) is still to come. **New binding
+  over the existing C interface — no format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /
