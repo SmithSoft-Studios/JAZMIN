@@ -73,8 +73,11 @@ page-settings validation moved into core as `JazminPageSettings.Check` (so it ne
 #569 item.
 
 **Phase 3 — more languages on a complete C interface:** **#570** Go → **#572** C++ → **#571** Swift (design-first).
-Go merged on main: reading (#652), writing (#653), packaging (#654); its release is the owner's. C++ design note
-drafted: [cpp.md](design/cpp.md) (2026-12-30), awaiting the owner's decisions.
+Go merged on main: reading (#652), writing (#653), packaging (#654); its release is the owner's. C++ under way:
+design [cpp.md](design/cpp.md) approved (#655); step 1 packaging merged (#656, the C library given out on its own);
+step 2 reading (#657) passes the suite's seven reading levels through `jazmin.hpp` on GCC/Clang/Apple-Clang/MSVC
+(C++17 and C++20, with and without exceptions), under ASan/UBSan, and reads with no measurable overhead over the C
+interface. Still to come: C++ writing (step 3) and the Arrow header `jazmin_arrow.hpp` (step 4), then #571 Swift.
 
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 

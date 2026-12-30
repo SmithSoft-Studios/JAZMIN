@@ -1,0 +1,229 @@
+# Tests jazmin.hpp (the C++ header, docs/design/cpp.md step 2) against a C library built from this repository. This
+# builds and runs the header's tests; it does not release anything (c-package.yml gives the C library out). The full
+# compiler matrix, the sanitizers, valgrind, the fuzz target and the conformance suite are added in later steps.
+name: C++ header
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - cpp/**
+      - rust/**
+      - .github/workflows/cpp.yml
+  pull_request:
+    paths:
+      - cpp/**
+      - rust/jazmin-c/**
+      - rust/jazmin/**
+      - rust/Cargo.lock
+      - rust/rust-toolchain.toml
+      - .github/workflows/cpp.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The reading surface, compiled with warnings as errors on GCC and Clang (Linux) and Apple-Clang (macOS) as C++17 and
+  # C++20, and the smoke test run both with exceptions and with JAZMIN_NO_EXCEPTIONS. Windows (MSVC) follows.
+  reading:
+    name: Reading (${{ matrix.os }}, ${{ matrix.compiler }}, C++${{ matrix.std }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, compiler: g++, std: '17', lib: libjazmin_c.so}
+          - {os: ubuntu-latest, compiler: g++, std: '20', lib: libjazmin_c.so}
+          - {os: ubuntu-latest, compiler: clang++, std: '17', lib: libjazmin_c.so}
+          - {os: ubuntu-latest, compiler: clang++, std: '20', lib: libjazmin_c.so}
+          - {os: macos-latest, compiler: clang++, std: '17', lib: libjazmin_c.dylib}
+          - {os: macos-latest, compiler: clang++, std: '20', lib: libjazmin_c.dylib}
+    env:
+      CXX: ${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DJAZMIN_CONFORMANCE=OFF
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/${{ matrix.lib }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # The conformance suite's reading levels, run through the wrapper (the same cases the other libraries run), on Linux
+  # and macOS. It decodes the Arrow IPC rows with nanoarrow and parses the cases with nlohmann/json, fetched at configure.
+  conformance:
+    name: Conformance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, lib: libjazmin_c.so}
+          - {os: macos-latest, lib: libjazmin_c.dylib}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c --features test-roots
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DJAZMIN_CONFORMANCE=ON
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/${{ matrix.lib }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run the conformance reading levels
+        run: ctest --test-dir build --output-on-failure -R conformance
+
+  # The header and the conformance runner under AddressSanitizer and UndefinedBehaviorSanitizer (Clang), to catch a
+  # memory error or undefined behaviour in the RAII wrappers and the Arrow decode. The C library is linked as built
+  # (its own allocations are not instrumented), so leak detection is off; ASan still catches use-after-free and
+  # out-of-bounds, and UBSan stops on the first undefined operation.
+  sanitizers:
+    name: Sanitizers (ASan, UBSan)
+    runs-on: ubuntu-latest
+    env:
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c --features test-roots
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DJAZMIN_CONFORMANCE=ON
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+
+  # The reading surface on Windows with MSVC (/W4 /WX /permissive-), C++17 and C++20. The C library is a DLL with an
+  # import library; the DLL is copied beside the test executables so they load it. Conformance (which fetches nanoarrow)
+  # is left to Linux and macOS for now.
+  reading-windows:
+    name: Reading (windows, MSVC, C++${{ matrix.std }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        std: ['17', '20']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DJAZMIN_CONFORMANCE=OFF
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/jazmin_c.dll.lib
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Copy the C DLL beside the tests
+        shell: bash
+        run: cp rust/target/release/jazmin_c.dll build/Release/
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  # Time and memory of reading through jazmin.hpp against the C interface, on the same file and the same workload
+  # (open the file and read its first table as an Arrow stream, a piece at a time, keeping none), as rust/bench and
+  # java/bench measure it. Indicative figures from a shared CI runner; re-run on your own hardware before quoting.
+  benchmark:
+    name: Benchmark (reading)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          check-latest: true
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Make the benchmark file (200,000 rows, nine columns, plain)
+        run: node rust/bench/make-file.mjs big.jzm 200000
+
+      - name: C baseline (rust/bench/c-stream.c)
+        run: |
+          cc -O2 -I rust/jazmin-c/include rust/bench/c-stream.c -o c-stream -L rust/target/release -ljazmin_c
+          echo "### C — the C interface directly"
+          LD_LIBRARY_PATH=rust/target/release ./c-stream big.jzm 7
+
+      - name: C++ through jazmin.hpp (cpp/bench/read_all.cpp)
+        run: |
+          c++ -O2 -std=c++17 -Wall -Wextra -Wpedantic -Werror -I cpp/include -I rust/jazmin-c/include \
+            cpp/bench/read_all.cpp -o cpp-read-all -L rust/target/release -ljazmin_c
+          echo "### C++ — through jazmin.hpp"
+          LD_LIBRARY_PATH=rust/target/release ./cpp-read-all big.jzm 7
+
+      - name: Set up the JDK
+        if: always()
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Java through the Java library (java/bench/Stream.java)
+        if: always()
+        working-directory: java
+        run: |
+          mvn -B -q package -DskipTests
+          jar=$(ls target/jazmin-*.jar | grep -vE 'sources|javadoc' | head -1)
+          echo "### Java — through the Java library (same workload, the C library of this repository)"
+          java --enable-native-access=ALL-UNNAMED \
+            -Djazmin.library="$GITHUB_WORKSPACE/rust/target/release/libjazmin_c.so" \
+            -cp "$jar" bench/Stream.java ../big.jzm 7
+
+      - name: Set up Python
+        if: always()
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python through the Python library (python/bench/read_all.py)
+        if: always()
+        working-directory: python
+        run: |
+          pip install --quiet .
+          echo "### Python — through the Python library: reads every row as a dict, so it materialises every value"
+          echo "    (a heavier workload than the stream drain above, not the same measurement)."
+          python bench/read_all.py ../big.jzm
