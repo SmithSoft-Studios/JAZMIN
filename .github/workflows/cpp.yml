@@ -81,3 +81,37 @@ jobs:
 
       - name: Run the conformance reading levels
         run: ctest --test-dir build --output-on-failure -R conformance
+
+  # The header and the conformance runner under AddressSanitizer and UndefinedBehaviorSanitizer (Clang), to catch a
+  # memory error or undefined behaviour in the RAII wrappers and the Arrow decode. The C library is linked as built
+  # (its own allocations are not instrumented), so leak detection is off; ASan still catches use-after-free and
+  # out-of-bounds, and UBSan stops on the first undefined operation.
+  sanitizers:
+    name: Sanitizers (ASan, UBSan)
+    runs-on: ubuntu-latest
+    env:
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c --features test-roots
+
+      - name: Configure
+        run: >
+          cmake -S cpp/tests -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DJAZMIN_CONFORMANCE=ON
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
