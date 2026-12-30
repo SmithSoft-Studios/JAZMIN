@@ -5,7 +5,9 @@
 # prebuilt library that sits beside it in the archive.
 #
 #   find_package(jazmin @JAZMIN_VERSION@ CONFIG REQUIRED)
-#   target_link_libraries(my_app PRIVATE jazmin::c)
+#   target_link_libraries(my_app PRIVATE jazmin::c)        # C
+#   target_link_libraries(my_app PRIVATE jazmin::jazmin)   # C++ (jazmin.hpp)
+#   target_link_libraries(my_app PRIVATE jazmin::arrow)    # C++ with Arrow (jazmin_arrow.hpp), when Arrow C++ is found
 #
 # jazmin::c is the C library, shared by default. Define JAZMIN_STATIC before find_package for the static library; a
 # static link also needs the system libraries the Rust core uses, which this file adds from the archive it was built
@@ -34,7 +36,26 @@ if(NOT TARGET jazmin::c)
   endif()
 endif()
 
-# jazmin::jazmin (the C++ header, an interface target on jazmin::c) and jazmin::arrow are added in later steps, when
-# jazmin.hpp and jazmin_arrow.hpp are written (docs/design/cpp.md, steps 2 and 4).
+# jazmin::jazmin — the header-only C++ layer (jazmin.hpp). An interface target that pulls in the C library and the
+# include path and asks for C++17; link it instead of jazmin::c from C++.
+if(NOT TARGET jazmin::jazmin)
+  add_library(jazmin::jazmin INTERFACE IMPORTED)
+  set_target_properties(jazmin::jazmin PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_jazmin_prefix}/include"
+    INTERFACE_LINK_LIBRARIES "jazmin::c"
+    INTERFACE_COMPILE_FEATURES "cxx_std_17")
+endif()
+
+# jazmin::arrow — the optional Arrow C++ helpers (jazmin_arrow.hpp). Added only when Apache Arrow C++ is found (as a
+# Java user adds Arrow themselves); it links jazmin::jazmin and Arrow's shared library. Nothing here needs Arrow if the
+# program does not use jazmin_arrow.hpp.
+if(NOT TARGET jazmin::arrow)
+  find_package(Arrow QUIET)
+  if(Arrow_FOUND)
+    add_library(jazmin::arrow INTERFACE IMPORTED)
+    set_target_properties(jazmin::arrow PROPERTIES
+      INTERFACE_LINK_LIBRARIES "jazmin::jazmin;Arrow::arrow_shared")
+  endif()
+endif()
 
 unset(_jazmin_prefix)

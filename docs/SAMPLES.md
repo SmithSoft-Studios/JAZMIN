@@ -24,7 +24,9 @@ install; from a checkout of the repository, name a C library built from `rust/ja
 **C++** reads and writes JAZMIN files through a header-only wrapper of the C library,
 [`cpp/include/jazmin.hpp`](../cpp/include/jazmin.hpp); its quickstart is
 [`cpp/examples/quickstart.cpp`](../cpp/examples/quickstart.cpp) (it writes a file and reads it back with no Arrow
-library). Its coverage of the rows below — reading and writing as for Go above — is proved by the C++ conformance
+library), and [`cpp/examples/write.cpp`](../cpp/examples/write.cpp) and [`read.cpp`](../cpp/examples/read.cpp) show the
+optional Apache Arrow C++ header [`cpp/include/jazmin_arrow.hpp`](../cpp/include/jazmin_arrow.hpp) (an `arrow::Table` in
+and out, and a streaming `arrow::RecordBatchReader`). Its coverage of the rows below — reading and writing as for Go above — is proved by the C++ conformance
 runner passing every reading and writing level (plain, query, encrypted, shared, merged, files, signed, `write`,
 `sequences`, the CSV vectors, key rotation and compaction), rather than numbered here while the binding is in progress.
 The header ships in the C library's release archive for each system; from a checkout, build the C library from

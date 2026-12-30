@@ -126,6 +126,10 @@ jobs:
           fi
           LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$exe" | tee out.txt
           grep -q '^JAZMIN C library .*interface version 1$' out.txt
+          cpp_exe="$JAZMIN_WORK/build/use_cpp"
+          [ "$RUNNER_OS" = Windows ] && cpp_exe="$JAZMIN_WORK/build/Release/use_cpp.exe"
+          LD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" DYLD_LIBRARY_PATH="$JAZMIN_ARCHIVE/lib" "$cpp_exe" | tee out-cpp.txt
+          grep -q '^JAZMIN C++ header, interface version 1' out-cpp.txt
       - name: Build and run with CMake (static)
         if: matrix.static == 'yes'
         run: |

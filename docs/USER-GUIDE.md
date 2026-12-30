@@ -8544,12 +8544,13 @@ Include that one header (and `jazmin.h` beside it), link the C library, and you 
 RAII C++ types — so C++ reads and writes exactly what JavaScript, .NET, Python, C, Java and Go do. It needs **C++17**
 and nothing else; it knows nothing of the format itself (every byte is the C library's).
 
-> **Work in progress.** Reading, writing and packaging are here and pass the shared conformance suite. The header ships
-> in the C library's release archive for each system (section 28), which carries `jazmin.h`, `jazmin.hpp` and the
-> library together; `find_package(jazmin)` then gives the targets to link. From a checkout of the repository, build the
-> C library from [rust/jazmin-c](../rust/jazmin-c/README.md), add `cpp/include` and `rust/jazmin-c/include` to the
-> include path, and link the built library. Apache Arrow support (rows straight to `arrow::Table`) is a separate
-> optional header, `jazmin_arrow.hpp`, still to come; the wrapper itself needs no Arrow library.
+> **Getting the header.** Reading, writing, packaging and Apache Arrow support are all here and pass the shared
+> conformance suite. The header ships in the C library's release archive for each system (section 28), which carries
+> `jazmin.h`, `jazmin.hpp`, `jazmin_arrow.hpp` and the library together; `find_package(jazmin)` then gives `jazmin::c`
+> (C), `jazmin::jazmin` (C++) and, when Apache Arrow C++ is found, `jazmin::arrow` to link. From a checkout of the
+> repository, build the C library from [rust/jazmin-c](../rust/jazmin-c/README.md), add `cpp/include` and
+> `rust/jazmin-c/include` to the include path, and link the built library. `jazmin.hpp` itself needs no Arrow library;
+> only the optional `jazmin_arrow.hpp` (below) does.
 
 ```cpp
 #include <jazmin.hpp>
@@ -8572,9 +8573,10 @@ jazmin::buffer page = reader.read_file("index.html", 0);         // a stored fil
   moved-from or closed reader throws rather than crash.
 - **Rows come as an Arrow IPC stream.** `reader.query(q)` returns a `jazmin::stream`; `next()` gives it a piece at a
   time (the schema, then a batch each call, then an empty buffer at the end) and `read_all()` gathers it whole. Decode
-  it with any Arrow library — the coming `jazmin_arrow.hpp` wraps this as Apache Arrow C++ record batches. For rows with
-  no Arrow library at all, `export_shape(table, shape_json, options)` gives them as JSON or XML text in the shape you
-  ask for (section 21), and `export_csv(query, csv_options)` as a CSV stream.
+  it with any Arrow library, or include the optional `jazmin_arrow.hpp` (below) to get an `arrow::Table` or a streaming
+  `arrow::RecordBatchReader` straight away. For rows with no Arrow library at all, `export_shape(table, shape_json,
+  options)` gives them as JSON or XML text in the shape you ask for (section 21), and `export_csv(query, csv_options)`
+  as a CSV stream.
 - **The `jazmin::query` builder** sets what a query reads: `table`, `filter` (the filters of section 8, as JSON text),
   `select`, `offset`, `limit` and `reverse`. `get_row(table, row)` reads one row by its **stored** index as a one-row
   stream.
@@ -8642,9 +8644,45 @@ std::string done = writer.finish();   // [{"table":"","rowCount":2,"inserted":2,
 - **Close a writer when you are done.** After an error from a row-import call the writer takes nothing more; let it go
   (or `close()` it) to give the file up. `finish()` leaves the writer to be freed once, by its destructor.
 
+**With Apache Arrow C++**, the optional header [cpp/include/jazmin_arrow.hpp](../cpp/include/jazmin_arrow.hpp) turns a
+query's rows straight into an `arrow::Table`, and an `arrow::Table` into the rows a writer takes. Include it in addition
+to `jazmin.hpp` and link Arrow C++ (the `jazmin::arrow` target, or `pkg-config --libs arrow`); `jazmin.hpp` on its own
+never pulls Arrow in.
+
+```cpp
+#include <jazmin_arrow.hpp>
+#include <arrow/api.h>
+
+// Write an Arrow table: derive the columns from its schema, then give the writer the table's rows.
+std::shared_ptr<arrow::Table> table = /* ... */;
+std::string columns = jazmin::arrow::columns(*table);                       // [{"name":...,"type":...}, ...]
+jazmin::writer writer = jazmin::create("people.jzm", jazmin::write_options{}.options("{\"columns\":" + columns + "}"));
+jazmin::arrow::rows(writer, nullptr, "insert", *table);
+writer.finish();
+
+// Read a query back into one Arrow table, or a record batch at a time for a large result:
+jazmin::reader reader = jazmin::open("people.jzm");
+jazmin::stream rows = reader.query(jazmin::query());
+std::shared_ptr<arrow::Table> all = jazmin::arrow::read_table(rows);        // the whole result
+
+jazmin::stream more = reader.query(jazmin::query());
+std::shared_ptr<arrow::RecordBatchReader> batches = jazmin::arrow::record_batch_reader(more);
+std::shared_ptr<arrow::RecordBatch> batch;
+while (batches->ReadNext(&batch).ok() && batch) { /* one batch at a time, the stream outliving the reader */ }
+```
+
+- **`to_ipc(table)`** encodes an `arrow::Table` to the Arrow IPC bytes a writer takes; **`rows(writer, table, how)`**
+  does that and gives them to the writer. **`columns(table)`** (and `jazmin::arrow_columns(bytes)` in `jazmin.hpp`,
+  which needs no Arrow) returns the JSON a new table's `columns` option wants, read from the schema.
+- **`read_table(stream)`** decodes a whole query into an `arrow::Table`; **`record_batch_reader(stream)`** returns an
+  `arrow::RecordBatchReader` that decodes batches as they arrive, so a result too large to hold whole is read a batch at
+  a time. The `jazmin::stream` must outlive the reader. Errors follow `jazmin.hpp` — a throwing form and an
+  `error_info&` form, and only the latter under `JAZMIN_NO_EXCEPTIONS`.
+
 A runnable tour is [cpp/examples/quickstart.cpp](../cpp/examples/quickstart.cpp) (it writes a file and reads it back
-with no Arrow library). The wrapper passes every reading and writing level of the shared conformance suite — plain,
-query, encrypted, shared, merged, files and signed, and `write`, `sequences`, the CSV vectors, key rotation and
-compaction — proved the same way as the other bindings, and clean under AddressSanitizer and UndefinedBehaviorSanitizer.
-For interop, CI has the C++ binding write a file and the JavaScript and .NET libraries — each its own native
-implementation of the format — read it back and check its rows.
+with no Arrow library); [cpp/examples/write.cpp](../cpp/examples/write.cpp) and
+[read.cpp](../cpp/examples/read.cpp) show `jazmin_arrow.hpp`. The wrapper passes every reading and writing level of the
+shared conformance suite — plain, query, encrypted, shared, merged, files and signed, and `write`, `sequences`, the CSV
+vectors, key rotation and compaction — proved the same way as the other bindings, and clean under AddressSanitizer and
+UndefinedBehaviorSanitizer. For interop, CI has the C++ binding write a file and the JavaScript and .NET libraries —
+each its own native implementation of the format — read it back and check its rows.
