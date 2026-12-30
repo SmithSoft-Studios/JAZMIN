@@ -10,3 +10,10 @@ go/**/go.mod text eol=lf
 go/**/go.sum text eol=lf
 go/go.mod text eol=lf
 go/go.sum text eol=lf
+
+# Text files are LF (docs/CONTRIBUTING.md: "Write files with LF"). These pin the common text types and the C++
+# area so an editor or sync that writes CRLF cannot commit it.
+*.md text eol=lf
+*.yml text eol=lf
+*.sh text eol=lf
+cpp/** text eol=lf
