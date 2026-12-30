@@ -66,6 +66,7 @@ rm -rf "$stage"
 mkdir -p "$stage/include" "$stage/lib/cmake/jazmin" "$stage/lib/pkgconfig" "$stage/$shareddir"
 
 cp rust/jazmin-c/include/jazmin.h "$stage/include/"
+cp cpp/include/jazmin.hpp cpp/include/jazmin_arrow.hpp "$stage/include/"
 cp "$reldir/$shared" "$stage/$shareddir/"
 cp "$reldir/$static" "$stage/lib/"
 [ -n "$implib" ] && cp "$reldir/$implib" "$stage/lib/"

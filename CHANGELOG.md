@@ -44,8 +44,23 @@ numbers: their releases are under "Python package" and "Java library" headings.
   binding write a file and the JavaScript and .NET libraries read it back and check its rows; [USER-GUIDE §32](docs/USER-GUIDE.md)
   is the guide. Fixed along the way: the wrapper dropped the C error *message* (not the kind) from a writer or free
   call, because the call and the error-pointer argument were read in an unspecified order — the message now comes
-  through for every refusal. The Arrow convenience header (`jazmin_arrow.hpp`, step 4) is still to come. **New binding
+  through for every refusal. The Arrow convenience header (`jazmin_arrow.hpp`, step 4) follows below. **New binding
   over the existing C interface — no format or crypto change.**
+- **C++: the optional Arrow C++ header (`jazmin_arrow.hpp`), `#572` step 4.** For a program that already uses Apache
+  Arrow C++: `jazmin::arrow::to_ipc` (an `arrow::Table` to the Arrow IPC bytes a writer takes), `rows` (that, given
+  straight to a writer), `columns` (a table's schema as the JSON a new table's `columns` option wants),
+  `read_table` (a query decoded into an `arrow::Table`) and `record_batch_reader` (an `arrow::RecordBatchReader` that
+  decodes batches as they arrive, so a result too large to hold whole is read a batch at a time). Rows cross as an Arrow
+  IPC *stream*, so the reader is `arrow::ipc::RecordBatchStreamReader`. Errors follow `jazmin.hpp` (a throwing form and
+  an `error_info&` form, the latter only under `JAZMIN_NO_EXCEPTIONS`). `jazmin.hpp` on its own still needs no Arrow;
+  `jazmin_arrow_columns` is wrapped in `jazmin.hpp` as `jazmin::arrow_columns` (it reads a schema from IPC bytes and
+  needs no Arrow C++). The C library's release archive now carries `jazmin.hpp` and `jazmin_arrow.hpp` beside `jazmin.h`,
+  and `find_package(jazmin)` gives `jazmin::jazmin` (the C++ header) and, when Arrow C++ is found, `jazmin::arrow`. CI
+  builds the worked examples [`cpp/examples/write.cpp`](cpp/examples/write.cpp) and
+  [`read.cpp`](cpp/examples/read.cpp) against the system Apache Arrow C++ warnings-as-errors and round-trips a table
+  (whole and a batch at a time), and a C++ program built from the archive alone links `jazmin::jazmin`.
+  [USER-GUIDE §32](docs/USER-GUIDE.md) is the guide. **New optional header over the existing C interface — no format or
+  crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

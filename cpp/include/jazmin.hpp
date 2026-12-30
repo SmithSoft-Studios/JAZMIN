@@ -5,8 +5,8 @@
 // reads and writes exactly what the other libraries do and passes the same conformance suite. It depends on nothing but
 // the C++ standard library and the C library (jazmin.h). See docs/design/cpp.md.
 //
-// This is step 2 of the C++ binding: the reading surface. Writing (create/append/update) follows in jazmin.hpp's later
-// steps, and Arrow C++ support lives in the separate, optional jazmin_arrow.hpp.
+// This header is the reading and writing surface of the C++ binding. Rows pass as Arrow IPC bytes; Arrow C++ itself is
+// not needed here, and the optional jazmin_arrow.hpp adds helpers for programs that have it (docs/design/cpp.md).
 //
 // Errors are C++ exceptions by default (jazmin::error and a class per kind). Define JAZMIN_NO_EXCEPTIONS before
 // including this header (as -fno-exceptions builds must) to drop the throwing forms and keep only the error_info&
@@ -1580,6 +1580,19 @@ inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const 
     return buffer(out).str();
 }
 
+// Infers the columns a table would need for some Arrow data (jazmin_arrow_columns): reads the schema from the start of
+// an Arrow IPC stream and returns the columns JSON jazmin_create takes for "columns". The caller may edit it (add a
+// description or an index) before giving it. Needs no Arrow C++ (jazmin_arrow.hpp does); it reads the bytes' schema.
+inline std::string arrow_columns(const std::uint8_t* data, std::size_t len, error_info& err) noexcept {
+    jazmin_buffer out = detail::empty_buffer();
+    jazmin_error* c_error = nullptr;
+    const jazmin_status status = jazmin_arrow_columns(data, len, &out, &c_error);
+    if (!detail::take_status(status, c_error, err)) {
+        return std::string();
+    }
+    return buffer(out).str();
+}
+
 // Rewrites the file at path in full (jazmin_compact, spec 11.1), dropping replaced/deleted rows and old versions;
 // returns the result JSON ({"tables", "bytesBefore", "bytesAfter"}). options_json may be null.
 inline std::string compact(const char* path, const char* key, const char* password, const char* options_json,
@@ -1654,6 +1667,9 @@ inline std::string generate(const char* what, const char* owner_key = nullptr) {
 inline std::string csv_columns(const std::uint8_t* data, std::size_t len, const char* from_path = nullptr,
                                const char* options_json = nullptr) {
     return detail::checked([&](error_info& e) { return csv_columns(data, len, from_path, options_json, e); });
+}
+inline std::string arrow_columns(const std::uint8_t* data, std::size_t len) {
+    return detail::checked([&](error_info& e) { return arrow_columns(data, len, e); });
 }
 inline std::string compact(const char* path, const char* key = nullptr, const char* password = nullptr,
                            const char* options_json = nullptr) {

@@ -278,3 +278,40 @@ jobs:
 
       - name: The .NET library reads it
         run: dotnet run --project cpp/tests/interop/dotnet -c Release -- "$RUNNER_TEMP/cpp.jzm"
+
+  # The optional Arrow C++ header, jazmin_arrow.hpp: build the two examples that use it (cpp/examples/write.cpp and
+  # read.cpp) against the system Apache Arrow C++, warnings-as-errors, then run them — write an arrow::Table to a file
+  # and read it back into one. Arrow's own headers come in as -isystem so -Werror still holds our code strict without
+  # Arrow's header warnings breaking the build.
+  arrow:
+    name: Arrow C++ (examples)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Apache Arrow C++
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -V libarrow-dev pkg-config
+          pkg-config --modversion arrow
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Build the Arrow examples (warnings as errors)
+        run: |
+          arrow_cflags="$(pkg-config --cflags arrow | sed 's/-I/-isystem /g')"
+          arrow_libs="$(pkg-config --libs arrow)"
+          for src in write read; do
+            c++ -std=c++17 -Wall -Wextra -Werror -I cpp/include -I rust/jazmin-c/include $arrow_cflags \
+              cpp/examples/$src.cpp -o $src -L rust/target/release -ljazmin_c $arrow_libs
+          done
+
+      - name: Write an Arrow table and read it back
+        run: |
+          export LD_LIBRARY_PATH=rust/target/release
+          ./write "$RUNNER_TEMP/arrow.jzm"
+          ./read "$RUNNER_TEMP/arrow.jzm" | tee out.txt
+          grep -q '^rows=3 za=2 first=1,Ann,ZA' out.txt
+          grep -qE '^stream batches=[0-9]+ rows=3$' out.txt
