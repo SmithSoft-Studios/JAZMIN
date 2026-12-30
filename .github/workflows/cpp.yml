@@ -24,16 +24,21 @@ permissions:
   contents: read
 
 jobs:
-  # The reading surface, compiled on GCC and Clang as C++17 and C++20, with warnings as errors, and the smoke test run
-  # both with exceptions and with JAZMIN_NO_EXCEPTIONS. macOS, Windows, the sanitizers and the conformance suite follow.
+  # The reading surface, compiled with warnings as errors on GCC and Clang (Linux) and Apple-Clang (macOS) as C++17 and
+  # C++20, and the smoke test run both with exceptions and with JAZMIN_NO_EXCEPTIONS. Windows (MSVC) follows.
   reading:
-    name: Reading (${{ matrix.compiler }}, C++${{ matrix.std }})
-    runs-on: ubuntu-latest
+    name: Reading (${{ matrix.os }}, ${{ matrix.compiler }}, C++${{ matrix.std }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        compiler: [g++, clang++]
-        std: ['17', '20']
+        include:
+          - {os: ubuntu-latest, compiler: g++, std: '17', lib: libjazmin_c.so}
+          - {os: ubuntu-latest, compiler: g++, std: '20', lib: libjazmin_c.so}
+          - {os: ubuntu-latest, compiler: clang++, std: '17', lib: libjazmin_c.so}
+          - {os: ubuntu-latest, compiler: clang++, std: '20', lib: libjazmin_c.so}
+          - {os: macos-latest, compiler: clang++, std: '17', lib: libjazmin_c.dylib}
+          - {os: macos-latest, compiler: clang++, std: '20', lib: libjazmin_c.dylib}
     env:
       CXX: ${{ matrix.compiler }}
     steps:
@@ -49,7 +54,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_CXX_STANDARD=${{ matrix.std }}
           -DJAZMIN_CONFORMANCE=OFF
-          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/${{ matrix.lib }}
 
       - name: Build
         run: cmake --build build --parallel
@@ -57,11 +62,17 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # The conformance suite's reading levels, run through the wrapper (the same cases the other libraries run). It decodes
-  # the Arrow IPC rows with nanoarrow and parses the cases with nlohmann/json, both fetched at configure time.
+  # The conformance suite's reading levels, run through the wrapper (the same cases the other libraries run), on Linux
+  # and macOS. It decodes the Arrow IPC rows with nanoarrow and parses the cases with nlohmann/json, fetched at configure.
   conformance:
-    name: Conformance (reading)
-    runs-on: ubuntu-latest
+    name: Conformance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, lib: libjazmin_c.so}
+          - {os: macos-latest, lib: libjazmin_c.dylib}
     steps:
       - uses: actions/checkout@v4
 
@@ -74,7 +85,7 @@ jobs:
           cmake -S cpp/tests -B build
           -DCMAKE_BUILD_TYPE=Release
           -DJAZMIN_CONFORMANCE=ON
-          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/libjazmin_c.so
+          -DJAZMIN_C_LIB=${{ github.workspace }}/rust/target/release/${{ matrix.lib }}
 
       - name: Build
         run: cmake --build build --parallel
