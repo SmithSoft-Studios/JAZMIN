@@ -15,27 +15,32 @@ public struct JazminColumn: Sendable {
     public var index: [String]
     /// A `list`'s item (one child) or an `object`'s fields; empty otherwise.
     public var children: [JazminColumn]
+    /// A mask over this column from the start (spec 15.7): the column is a masked column group (`mask.<name>`) behind
+    /// the mask's lock.
+    public var mask: Mask?
 
     public init(name: String, type: Kind, nullable: Bool = true, description: String? = nil,
-                index: [String] = [], children: [JazminColumn] = []) {
+                index: [String] = [], children: [JazminColumn] = [], mask: Mask? = nil) {
         self.name = name
         self.type = type
         self.nullable = nullable
         self.description = description
         self.index = index
         self.children = children
+        self.mask = mask
     }
 
     /// The column as the JSON object the C interface's options expect.
-    func json() -> [String: Any] {
+    func json() throws -> [String: Any] {
         var object: [String: Any] = ["name": name, "type": type.rawValue, "nullable": nullable]
         if let description { object["description"] = description }
         if !index.isEmpty { object["index"] = index }
+        if let mask { object["mask"] = try mask.json() }
         switch type {
         case .list:
-            if let item = children.first { object["item"] = item.json() }
+            if let item = children.first { object["item"] = try item.json() }
         case .object:
-            object["fields"] = children.map { $0.json() }
+            object["fields"] = try children.map { try $0.json() }
         default:
             break
         }

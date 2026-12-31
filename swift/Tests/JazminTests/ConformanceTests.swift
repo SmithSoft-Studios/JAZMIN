@@ -21,10 +21,10 @@ final class ConformanceTests: XCTestCase {
         "open", "count", "describe", "find", "rows", "get", "verify", "read-all",
         "access", "locks", "masked", "merged",
         "files", "actions", "package", "shapes", "shape", "read-file", "read-file-range",
-        "verify-publisher",
+        "verify-publisher", "send",
     ]
-    // Operations a later slice (writing) will perform; recorded as deferred here, not run.
-    static let deferred: Set<String> = ["send"]
+    // Every check op the suite has is now supported.
+    static let deferred: Set<String> = []
 
     func testPlainLevel() throws { try runLevel("plain") }
     func testQueryLevel() throws { try runLevel("query") }
@@ -142,6 +142,11 @@ final class ConformanceTests: XCTestCase {
 
         switch op {
         case "open":
+            return .object([])
+        case "send":
+            // Can this key send these changes? {} when the file lets it, else the refusal (spec 7.9). The reader was
+            // opened with the key, so the change file is sealed with it: no key/password given.
+            _ = try reader.writeChanges(changeSet(doIt))
             return .object([])
         case "count":
             let filter = doIt.member("filter")?.serialized()
@@ -644,9 +649,17 @@ final class ConformanceTests: XCTestCase {
                 nullable: nullable,
                 description: column.member("description")?.string,
                 index: (column.member("index")?.array ?? []).compactMap { $0.string },
-                children: children
+                children: children,
+                mask: columnMask(column.member("mask"))
             )
         }
+    }
+
+    private func columnMask(_ value: JSONValue?) -> Mask? {
+        guard let value else { return nil }
+        return Mask(lock: value.member("lock")?.string ?? "",
+                    show: value.member("show").map { jazminValue($0) },
+                    rows: value.member("rows").map { $0.serialized() })
     }
 
     private func sortKeys(_ value: JSONValue?) -> [SortKey]? {
@@ -775,8 +788,6 @@ final class ConformanceTests: XCTestCase {
     // MARK: - The sequences level (write a shared file, apply append/update steps, read it back)
 
     // Step kinds this slice applies; change/apply (change files) and hold/release (concurrency) come in a later slice.
-    private static let sequenceStepOps: Set<String> = ["append", "update"]
-
     private func runSequencesLevel() throws {
         let dir = specRoot() + "/conformance/cases/sequences"
         let files = try FileManager.default.contentsOfDirectory(atPath: dir)
@@ -787,7 +798,7 @@ final class ConformanceTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: tempRoot) }
 
-        var ran = 0, deferredCount = 0
+        var ran = 0
         var failures: [String] = []
         var index = 0
         for file in files {
@@ -796,39 +807,15 @@ final class ConformanceTests: XCTestCase {
                 let c = try resolve(rawCase)
                 let id = c.member("id")?.string ?? "?"
                 let steps = c.member("steps")?.array ?? []
-                let stepOps = Set(steps.compactMap { stepOpAndBody($0)?.op })
-                let checkOps = Set((c.member("checks")?.array ?? []).compactMap { $0.member("do")?.member("op")?.string })
-                // A later slice handles change/apply/hold/release steps and the send check (a write performed as a check).
-                guard stepOps.isSubset(of: Self.sequenceStepOps), !checkOps.contains("send") else {
-                    deferredCount += 1
-                    continue
-                }
                 index += 1
                 let path = tempRoot + "/\(index).jzm"
                 let write = c.member("write") ?? .object([])
                 var stopped: String?
                 do {
                     try writeCase(write, to: path)
-                    for step in steps {
-                        guard let (op, body) = stepOpAndBody(step) else { continue }
-                        let expect = body.member("expect")
-                        let before = expect != nil ? try? Data(contentsOf: URL(fileURLWithPath: path)) : nil
-                        do {
-                            try applyStep(op: op, body: body, write: write, path: path)
-                        } catch let error as JazminError {
-                            guard expect != nil else { throw error } // an unexpected refusal
-                            if let want = expect?.member("error")?.string, kindName(error) != want {
-                                stopped = "step \(op) refused with \(kindName(error)), expected \(want)"
-                            } else if let kept = refusalKept(path: path, before: before) {
-                                stopped = kept
-                            }
-                            if stopped != nil { break }
-                            continue // refused as the case expects
-                        }
-                        if expect != nil { stopped = "step \(op) was not refused"; break }
-                    }
+                    stopped = try applySteps(steps, write: write, path: path)
                 } catch let error as JazminError {
-                    failures.append("\(id): \(error)")
+                    failures.append("\(id): a step was refused: \(error)")
                     continue
                 }
                 if let stopped {
@@ -843,8 +830,107 @@ final class ConformanceTests: XCTestCase {
                 }
             }
         }
-        print("Swift conformance level sequences: \(ran) checks run, \(deferredCount) deferred, \(failures.count) failed")
+        print("Swift conformance level sequences: \(ran) checks run, 0 deferred, \(failures.count) failed")
         XCTAssertTrue(failures.isEmpty, "level sequences:\n" + failures.joined(separator: "\n"))
+    }
+
+    /// Applies a case's steps in order (spec 11.1): appends and updates, change files made with a key (`change`) and
+    /// applied by the owner (`apply`), and the lock another writer holds (`hold`/`release`, the runner's own lock file
+    /// standing in for a writer on another machine). Returns why a step went wrong, or nil.
+    private func applySteps(_ steps: [JSONValue], write: JSONValue, path: String) throws -> String? {
+        var changeFiles: [String: [UInt8]] = [:]
+        let lockPath = path + ".lock"
+        var held: String? // the text a hold wrote into the lock file; nil when no hold is in force
+        for raw in steps {
+            guard let (op, body) = stepOpAndBody(raw) else { continue }
+            switch op {
+            case "hold":
+                let text = body.member("text")?.string ?? ""
+                guard !FileManager.default.fileExists(atPath: lockPath) else { return "hold found a lock already there" }
+                try Data(text.utf8).write(to: URL(fileURLWithPath: lockPath))
+                held = text
+            case "release":
+                let now = try? Data(contentsOf: URL(fileURLWithPath: lockPath))
+                guard now == Data((held ?? "").utf8) else { return "the lock file changed before release" }
+                try? FileManager.default.removeItem(atPath: lockPath)
+                held = nil
+            case "change":
+                // Made with a key, from the file as it is now, and kept until a later step applies it.
+                let reader = try JazminReader(path: path, options: OpenOptions(key: body.member("key")?.string))
+                defer { reader.close() }
+                changeFiles[body.member("id")?.string ?? ""] = try reader.writeChanges(changeSet(body))
+            case "apply":
+                if let stopped = try applyChangeStep(body, write: write, path: path,
+                                                     changeFiles: changeFiles, lockPath: lockPath, held: held) {
+                    return stopped
+                }
+            default: // append or update
+                let expect = body.member("expect")
+                let before = expect != nil ? try? Data(contentsOf: URL(fileURLWithPath: path)) : nil
+                do {
+                    try applyStep(op: op, body: body, write: write, path: path)
+                } catch let error as JazminError {
+                    guard expect != nil else { throw error } // an unexpected refusal
+                    // refused: another-writer passes on any error (decision 2); otherwise the kind must match.
+                    if expect?.member("refused")?.string != "another-writer",
+                       let want = expect?.member("error")?.string, kindName(error) != want {
+                        return "\(op) refused with \(kindName(error)), expected \(want)"
+                    }
+                    if let kept = refusalKept(path: path, before: before, lockPath: lockPath, held: held) { return kept }
+                    continue // refused as the case expects
+                }
+                if expect != nil { return "\(op) was not refused" }
+            }
+        }
+        return nil
+    }
+
+    /// An `apply` step (spec 7.9): a dry run first (which must leave the file as it was), then the real apply, its
+    /// result matched against the step's `expect`. A lock another writer holds refuses it (refused: another-writer).
+    private func applyChangeStep(_ body: JSONValue, write: JSONValue, path: String,
+                                 changeFiles: [String: [UInt8]], lockPath: String, held: String?) throws -> String? {
+        let expect = body.member("expect")
+        let refusedAnother = expect?.member("refused")?.string == "another-writer"
+        guard let change = changeFiles[body.member("change")?.string ?? ""] else {
+            return "no change file \(body.member("change")?.string ?? "?")"
+        }
+        let key = write.member("key")?.string
+        var options = ApplyOptions()
+        if case .bool(let overwrite)? = body.member("overwrite") { options.overwrite = overwrite }
+        let before = try? Data(contentsOf: URL(fileURLWithPath: path))
+        let done: AppliedChanges
+        do {
+            var dry = options
+            dry.dryRun = true
+            _ = try JazminWriter.applyChanges(path: path, change: change, key: key, options: dry)
+            if (try? Data(contentsOf: URL(fileURLWithPath: path))) != before { return "a dry run changed the file" }
+            done = try JazminWriter.applyChanges(path: path, change: change, key: key, options: options)
+        } catch let error as JazminError {
+            if (try? Data(contentsOf: URL(fileURLWithPath: path))) != before { return "a refused change changed the file" }
+            if refusedAnother { return refusalKept(path: path, before: before, lockPath: lockPath, held: held) }
+            if let want = expect?.member("error")?.string, kindName(error) == want { return nil }
+            return "applying gave a \(kindName(error)) error, expected \(expect?.serialized() ?? "?")"
+        }
+        if refusedAnother { return "applying was not refused" }
+        if expect?.member("error") != nil { return "applying was not refused, expected an error" }
+        let got: [String: Int] = ["updated": done.updated, "added": done.added, "deleted": done.deleted,
+                                  "conflicts": done.conflicts.count, "refused": done.refused.count]
+        for name in ["updated", "added", "deleted", "conflicts", "refused"] {
+            let want = Int(expect?.member(name)?.intValue ?? 0)
+            if (got[name] ?? 0) != want { return "apply \(name) was \(got[name] ?? 0), expected \(want)" }
+        }
+        return nil
+    }
+
+    private func changeSet(_ source: JSONValue) -> ChangeSet {
+        func rows(_ name: String) -> [[String: JazminValue]] {
+            (source.member(name)?.array ?? []).map { row in
+                var out: [String: JazminValue] = [:]
+                if case .object(let pairs) = row { for (key, value) in pairs { out[key] = jazminValue(value) } }
+                return out
+            }
+        }
+        return ChangeSet(update: rows("update"), add: rows("add"), delete: rows("delete"))
     }
 
     private func stepOpAndBody(_ step: JSONValue) -> (op: String, body: JSONValue)? {
@@ -852,12 +938,25 @@ final class ConformanceTests: XCTestCase {
         return nil
     }
 
-    /// After a step the case says must be refused: the file must be byte-identical to before and no lock left behind
-    /// (spec 11.1, 11.2). Returns why not, or nil when all is well.
-    private func refusalKept(path: String, before: Data?) -> String? {
-        let after = try? Data(contentsOf: URL(fileURLWithPath: path))
-        if after != before { return "the file changed after a refused step" }
-        if FileManager.default.fileExists(atPath: path + ".lock") { return "a lock was left after a refused step" }
+    /// After a step the case says must be refused (spec 11, 11.2): the file is byte-identical to before, nothing of a
+    /// writer's own is left beside it, and the lock is a held one kept untouched (its bytes) or, with no hold, absent.
+    /// Returns why not, or nil when all is well.
+    private func refusalKept(path: String, before: Data?, lockPath: String, held: String?) -> String? {
+        if (try? Data(contentsOf: URL(fileURLWithPath: path))) != before { return "the file changed after a refused step" }
+        let directory = (path as NSString).deletingLastPathComponent
+        let name = (path as NSString).lastPathComponent
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: directory) {
+            for entry in entries where entry.hasPrefix(name) && entry != name && entry != name + ".lock" {
+                return "a refused step left \(entry) beside the file"
+            }
+        }
+        if let held {
+            if (try? Data(contentsOf: URL(fileURLWithPath: lockPath))) != Data(held.utf8) {
+                return "a refused step changed the lock file"
+            }
+        } else if FileManager.default.fileExists(atPath: lockPath) {
+            return "a refused step left a lock file"
+        }
         return nil
     }
 
@@ -923,7 +1022,7 @@ final class ConformanceTests: XCTestCase {
                     masks.updateValue(nil, forKey: column) // null takes the mask away
                 } else {
                     masks[column] = Mask(lock: mask.member("lock")?.string ?? "",
-                                         show: jazminValue(mask.member("show") ?? .null),
+                                         show: mask.member("show").map { jazminValue($0) },
                                          rows: mask.member("rows").map { $0.serialized() })
                 }
             }

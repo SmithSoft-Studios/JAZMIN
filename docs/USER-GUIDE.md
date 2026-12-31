@@ -8807,6 +8807,28 @@ try updater.finish()
 - **Keys never go in the options JSON.** A grant's key, a lock's password and unlock tokens are handed to the C
   interface as named secrets; the binding manages that set for you — you just put the real key or password in the
   `Grant`/`LockSpec`.
-- **Proved against the suite's `sequences` level** for appends and updates (112 checks: grants, limits, masks, stored
-  files, files with a key). Change files (`writeChanges`/`applyChanges`) and the one-writer concurrency cases come
-  next, then CSV-vector writing.
+### Change files (a reader proposes, the owner applies)
+
+```swift
+// A reader with a grant proposes a change (spec 7.9)
+let reader = try JazminReader(path: "ward.jzm", options: OpenOptions(key: "jzk1-..."))
+let change = try reader.writeChanges(ChangeSet(update: [["id": .int(1), "note": .string("seen")]]))
+reader.close()
+
+// The owner applies it (dryRun first to see what would happen)
+let applied = try JazminWriter.applyChanges(path: "ward.jzm", change: change, key: "jzk1-owner...")
+print(applied.updated, applied.conflicts.count, applied.refused.count)
+```
+
+- **`JazminReader.writeChanges(_:)`** makes a change file the holder of the reader's key may send: rows to update, add
+  or delete (`ChangeSet`). On a shared file the reader's access key seals it; on a keyed or password file, give the
+  one it was opened with.
+- **`JazminWriter.applyChanges(path:change:key:password:options:)`** applies it for the owner and returns
+  `AppliedChanges` — how many rows were `updated`/`added`/`deleted`, the `conflicts` it held back (the row changed
+  since the sender's copy), and the changes it `refused` (the document or grant did not allow them). `ApplyOptions`
+  gives `dryRun` (work it out, write nothing), `overwrite` (apply held conflicts too) and `receivedAt`.
+- A column can be **masked from the start** with `JazminColumn.mask` (a `Mask` naming its lock), the same mask an
+  update sets or takes away.
+- **Proved against the suite's `sequences` level in full** (663 checks: appends, updates, change files, conflicts and
+  refusals, and one writer at a time) — and every other level, with **0 deferred** across the whole suite.
+  CSV-vector writing comes next.
