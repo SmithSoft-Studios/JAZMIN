@@ -446,6 +446,12 @@ The header section (`header`) holds a `Header` message:
 - `created`, and `modified` / `append_count` for appended files (11.2).
 - `metadata`: a free-form JSON object, as text, for application data. In an
   encrypted file it is encrypted with the rest of the header.
+- `previous`: the absolute offset of the previous version's trailer (11.2,
+  11.3), written by an append; absent or 0 in a file's first version and after
+  a full rewrite. A reader that does not understand it ignores it.
+- `note`: an optional short UTF-8 note for this version (11.3), set by the
+  writer. Like `metadata`, it is encrypted with the header in an encrypted
+  file.
 - `tables`: at least one `Table` (6.2).
 - `keyring`: the secrets of a file encrypted with a key or password (7.3).
 - `files`: embedded files (6.8).
@@ -2780,8 +2786,9 @@ opened.
 7. when stored files changed, the new contents' blocks and new file
    directories (6.8);
 8. a new header with `append_count` = *s*, `modified`, the updated counts,
-   indexes, deletes and the deltas; the signature (access-controlled files);
-   and a new trailer.
+   indexes, deletes and the deltas; `previous`, the offset where the trailer
+   this append supersedes begins, so readers can walk the versions without
+   scanning (11.3); the signature (access-controlled files); and a new trailer.
 
 The previous header and trailer become unused bytes, which a compaction
 removes.
@@ -2850,11 +2857,51 @@ without writing (a dry run), need no lock.
 **Compaction** is a full rewrite with no changes. It drops deleted rows and
 unused bytes, merges segments, and re-locks access-controlled files with
 fresh secrets. The result has `append_count` 0 and the APPENDED flag clear.
+A compacted file therefore keeps no earlier version and has no `previous`
+(6.1): compaction discards history on purpose.
+
+### 11.3. Reading a File's Versions
+
+A file that has been appended to holds every version it has had: each append
+left the previous header and trailer in place (11.2). A reader MAY present
+them.
+
+**The version list.** Starting at the trailer it opened (the newest complete
+version), a reader reads that version's header, then follows its `previous`
+(6.1) to the previous version's trailer, and repeats until a version has no
+`previous`. Each version reports, from its own header, when it was written
+(`modified`, or `created` for the first), its `note` if any, each table's row
+count, and its `append_count` (the newest version's `append_count` is the
+number of appends; version *k* has `append_count` = *k*, the original being
+0).
+
+**Files without `previous`.** A file written before `previous` existed, or one
+read by software that did not record it, has versions but no chain. A reader
+MAY still list them by scanning backwards for each valid trailer (4.2, as in
+11.2 recovery); it MUST validate every trailer it finds the same way.
+
+**Opening as of a version.** A reader MAY open a file *as of* version *k*: it
+walks to version *k*'s trailer and reads the file pinned to that trailer. Every
+section of version *k* lies before that trailer, so no later append is visible.
+The secrets of an encrypted or access-controlled file open every version,
+because appends reuse the file's key, salt and (for access-controlled files)
+`H` and `O` (11.2, 7.6).
+
+**Fail closed.** A reader MUST validate each trailer it reaches (magic, CRC and
+the structural checks of 4.2) before trusting it. A `previous` that points
+outside the file, does not resolve to a valid trailer, or would revisit a
+version already seen (a cycle) is a malformed file: the reader MUST reject it
+and MUST NOT loop. A reader MAY fall back to the backward scan when `previous`
+is absent, but MUST NOT do so to paper over a `previous` that is present and
+invalid. Asking for a version later than the newest, or for a negative
+version, is an error.
 
 ## 12. Features and Extensibility
 
 - **Optional information** is added as new catalog fields (6). Readers ignore
-  fields they do not know, so such additions need no version change.
+  fields they do not know, so such additions need no version change. The
+  header's `previous` and `note` (6.1, 11.3) are such fields: a reader need not
+  understand either to read the file, so they carry no `reader_features` entry.
 - **Anything a reader must understand** to read correctly, such as a codec,
   a column encoding, a value type or unit, an index encoding or a new kind of
   section, is announced by a **reader feature**. Its name goes in the header's
