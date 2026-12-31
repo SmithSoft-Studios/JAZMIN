@@ -64,10 +64,11 @@ jobs:
     name: Swift writes, JavaScript and .NET read
     runs-on: macos-latest
     timeout-minutes: 30
-    env:
-      JAZMIN_WRITTEN: ${{ runner.temp }}/written
     steps:
       - uses: actions/checkout@v4
+
+      - name: The folder the write and sequences levels are written to
+        run: echo "JAZMIN_WRITTEN=$RUNNER_TEMP/written" >> "$GITHUB_ENV"
 
       - name: Build the C library from this repository
         working-directory: rust
