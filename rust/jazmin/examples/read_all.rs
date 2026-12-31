@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(folder) => jazmin::AccessState::Directory(folder.into()),
             None => jazmin::AccessState::Off,
         },
+        as_of: None,
     };
     let started = Instant::now();
     let reader = Reader::open_path_with(&path, &options)?;

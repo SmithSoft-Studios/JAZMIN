@@ -108,6 +108,9 @@ pub struct Update {
     pub links: Option<Vec<Link>>,
     /// Members that replace the metadata's, or are added to it; a member set to null stays, as null.
     pub metadata: Option<Json>,
+    /// An optional note for the version this writes (spec 11.3). A `compact` or `update` writes the file again in
+    /// full, so this is the new version 0's note. `None`: no note.
+    pub note: Option<String>,
     /// Files to store (spec 6.8). One whose path is stored already takes its place, with its own groups, actions and
     /// lock: nothing of the old one is kept.
     pub add_files: Vec<AddFile>,
@@ -780,6 +783,7 @@ fn apply(
         shapes: kept.shapes,
         locks: update.locks.clone(),
         metadata: merged_metadata(reader.metadata(), update.metadata.as_ref())?,
+        note: update.note.clone().filter(|note| !note.is_empty()),
         key,
         password,
         kdf_iterations: rounds.or(reader.password_iterations()).unwrap_or(600_000),
