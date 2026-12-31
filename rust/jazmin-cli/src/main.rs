@@ -93,6 +93,11 @@ Read commands:
   query <file> [--filter JSON] [--select a,b] [--offset N] [--limit N]
                [--reverse] [--format jsonl|json|csv] [--delimiter S] [--table T]
                     Rows matching a filter, as JSON lines (default), JSON or CSV.
+  query <file> (--shape NAME | --shape-file F) [--format json|xml] [--root R]
+               [--filter JSON] [--pretty] [--table T]
+                    Export a saved shape, or a shape from a file, as JSON or XML.
+  get <file> --row N [--table T] [--select a,b]
+                    One row by its position (from 0), as a JSON object.
   count <file> [--filter JSON] [--table T]
                     How many rows match, as {\"count\": N}.
   verify <file>     Who published the file (its signature) and that it is unchanged.
@@ -197,6 +202,7 @@ fn run(argv: &[String]) -> Result<(), Fail> {
         "inspect" => commands::inspect(rest),
         "schema" => commands::schema(rest),
         "query" => commands::query(rest),
+        "get" => commands::get_row(rest),
         "count" => commands::count(rest),
         "verify" => commands::verify(rest),
         "check" => commands::check(rest),

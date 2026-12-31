@@ -74,6 +74,54 @@ fn schema_is_a_json_schema() {
 }
 
 #[test]
+fn query_exports_a_shape_as_json_and_xml() {
+    let dir = scratch("shape");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "id,name\n1,Ann\n2,Bo\n").unwrap();
+    let jzm = dir.join("t.jzm");
+    let shape = dir.join("shape.json");
+    std::fs::write(&shape, r#"{"$rows":{"id":"id","name":"name"}}"#).unwrap();
+    let (jzm, csv, shape) = (jzm.to_str().unwrap(), csv.to_str().unwrap(), shape.to_str().unwrap());
+    assert_eq!(jazmin(&["create", jzm, "--from", csv]).2, 0);
+
+    let (json, err, code) = jazmin(&["query", jzm, "--shape-file", shape, "--format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(json.contains("\"name\":\"Ann\"") && json.trim_start().starts_with('['), "{json}");
+
+    let (xml, _, code) = jazmin(&["query", jzm, "--shape-file", shape, "--format", "xml", "--root", "people"]);
+    assert_eq!(code, 0);
+    assert!(xml.contains("<people>") && xml.contains("<name>Ann</name>"), "{xml}");
+
+    // A shape is exported as json or xml only.
+    assert_eq!(jazmin(&["query", jzm, "--shape-file", shape, "--format", "csv"]).2, 64);
+}
+
+#[test]
+fn query_a_missing_saved_shape_is_a_validation_error() {
+    let (_, _, code) = jazmin(&["query", PLAIN, "--shape", "no-such-shape"]);
+    assert_eq!(code, 6);
+}
+
+#[test]
+fn get_gives_one_row_object() {
+    let dir = scratch("get");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "id,country\n1,ZA\n2,BW\n3,NA\n").unwrap();
+    let jzm = dir.join("t.jzm");
+    let (jzm, csv) = (jzm.to_str().unwrap(), csv.to_str().unwrap());
+    assert_eq!(jazmin(&["create", jzm, "--from", csv]).2, 0);
+
+    let (out, err, code) = jazmin(&["get", jzm, "--row", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.trim_start().starts_with('{') && out.contains("\"country\":\"BW\""), "{out}");
+
+    // --select narrows the columns; a position past the end is a validation error; no --row is a usage error.
+    assert!(jazmin(&["get", jzm, "--row", "1", "--select", "country"]).0.contains("\"country\":\"BW\""));
+    assert_eq!(jazmin(&["get", jzm, "--row", "9"]).2, 6);
+    assert_eq!(jazmin(&["get", jzm]).2, 64);
+}
+
+#[test]
 fn check_reports_the_sections() {
     let (out, _, code) = jazmin(&["check", PLAIN]);
     assert_eq!(code, 0);

@@ -10,7 +10,9 @@ numbers: their releases are under "Python package" and "Java library" headings.
 - **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
   `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
   the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is
-  `inspect`, `schema`, `query` (JSON lines, JSON or CSV), `count`, `verify`, `check` and `keygen`; the write surface is
+  `inspect`, `schema`, `query` (rows as JSON lines, JSON or CSV, **or an export shape run to JSON or XML** with
+  `--shape NAME` / `--shape-file FILE`), `get` (**one row by its position**), `count`, `verify`, `check` and `keygen`;
+  the write surface is
   now `create` (import JSON / JSON Lines / CSV / XML with `--from`, or a full write spec with `--spec`: columns, rows,
   several tables, metadata, indexes, stored files, and for a shared file its access, grants, column groups, masks and
   locks), `append`, `compact` and `convert` (between a data file and a `.jzm`, by the extensions). The management
@@ -29,9 +31,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
   is a writer in the conformance suite's `write` **and `sequences`** levels — it writes every case (the sequences ones
   step by step: append, update, the change-file flow, and the writer lock a `hold`/`release` makes beside the file) and
   the JavaScript and .NET libraries read every file back (the CI job "Core writes, JavaScript and .NET read"). This
-  completes the tool's write and management surface; the read-side `schema --as` code generation and `query --shape`
-  export remain. See `docs/USER-GUIDE.md` §25.2 and the design in `docs/design/cli.md`. **No format change** (the key
-  rotation and unlock-token commands drive the core's existing, already-reviewed crypto; no crypto behaviour changes).
+  completes the tool's surface over the core: the only read-side command the design lists that the tool does not carry
+  is `schema --as cs|ts` code generation, which **stays the JavaScript CLI** (the owner's decision, J-8) because the
+  core has no code generator; `explain` and `advise` are likewise left out until the core offers a query plan and index
+  advice. See `docs/USER-GUIDE.md` §25.2 and the design in `docs/design/cli.md`. **No format change** (the key rotation
+  and unlock-token commands drive the core's existing, already-reviewed crypto; no crypto behaviour changes).
 - **C and C++: the C library given out as a per-system archive (`#572`, step 1, work in progress).** The JAZMIN C
   library (`rust/jazmin-c`) is now packaged for release on its own — the first time the C interface is given out
   (`docs/design/c-header.md`, decision 5). A workflow (`.github/workflows/c-package.yml`) builds the library, shared and
