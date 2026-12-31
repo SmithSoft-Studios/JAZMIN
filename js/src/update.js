@@ -90,7 +90,7 @@ const anyChanges = (c) => Boolean(c.insert?.length || c.upsert?.length || c.dele
 
 export function updateUnlocked(path, options = {}) {
   const {
-    key, password, metadata,
+    key, password, metadata, note,
     grant = [], revoke = [], codec, level, chunkRows, chunkBytes, maxDegreeOfParallelism, priority, compactIndexes, now, layout,
     addFiles = [], removeFiles = [], package: packageSettings, table, regroup = false, addShapes = [], removeShapes = [],
     sortRunRows, addTables = [], removeTables = [], renameTables = {}, links, tables: tableChanges, onProgress, signal, locks,
@@ -203,6 +203,7 @@ export function updateUnlocked(path, options = {}) {
       key: newOwner ? newOwner.key : key, password, kdfIterations: reader.kdfIterations, onProgress, signal, [PROGRESS_TOTAL]: totalRows,
       access: access && named ? { grants: access.grants } : access,
       now, // expired grants are dropped, and the new version's fresh secrets lock them out
+      note, // compact() collapses the file to one version; this note is that version's (spec 11.3)
       files: [...carriedFiles(reader, addFiles, removeFiles, locks).map((f) => (f.page ? { ...f, page: pageAfter(f.page, tablePlan.names) } : f)), ...addFiles],
       // The file's locks, changed by those given (the writer refuses locks in a file that is not shared).
       ...(locks !== undefined ? { locks } : {}),
