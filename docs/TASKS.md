@@ -157,9 +157,13 @@ and locks from the spec, with grant keys, lock passwords and revoked keys named 
 in the spec, never argv). The tool is now a writer in the conformance suite's `write` **and `sequences`** levels — it
 writes every case (the sequences ones step by step: append/update, the change-file flow, and the writer lock a
 `hold`/`release` makes beside the file) and the JavaScript and .NET libraries read every file back (CI job "Core
-writes, JavaScript and .NET read"). Still to add (a later slice): stored-file put/get/list, unlock-token issue/list,
-key rotation (rotate-key/rotate-owner-key); and the smaller read-side gaps (schema `--as` codegen, query `--shape`
-export, `get --row`, `explain`, `advise`). No format or crypto change.
+writes, JavaScript and .NET read"). Stored files and keys are built too: `put-file`/`get-file` (streamed)/`list-files`,
+the owner's key service (`issue-unlock-token`/`list-unlock-tokens`, `issue-file-unlock-token`/`list-file-unlock-tokens`
+for online keys and locks), key rotation (`rotate-key`, `rotate-owner-key`), and `keygen --unlock-token` /
+`--file-unlock-token` to mint the tokens an online grant or lock needs. This completes the write and management
+surface. Still to add (a smaller slice): the read-side `schema --as cs|ts` code generation, `query --shape` export,
+`get --row`, `explain`, `advise`. No format change; the rotation/unlock-token commands drive the core's existing
+crypto (no crypto behaviour change), but as crypto-adjacent the owner merges that PR.
 
 ## Renderer fixes in 1.8.4 (1.7.7)
 

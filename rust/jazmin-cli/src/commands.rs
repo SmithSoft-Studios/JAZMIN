@@ -3,9 +3,12 @@
 //! C bindings agree.
 
 use jazmin::{
-    append, apply_changes, compact, describe, generate_access_key, generate_key, update, value_text, verify_publisher, write_changes, write_csv, Append,
-    ApplyOptions, Codec, Json, OpenOptions, PublisherOptions, Query, Reader, Rows, Update,
+    append, apply_changes, compact, describe, generate_access_key, generate_file_unlock_token, generate_key, generate_unlock_token, issue_file_unlock_token,
+    issue_unlock_token, list_file_unlock_tokens, list_unlock_tokens, rotate_key, rotate_owner_key, update, value_text, verify_publisher, write_changes,
+    write_csv, AddFile, Append, ApplyOptions, Codec, FileContent, Json, OpenOptions, PublisherOptions, Query, Reader, Rows, StoreFile, Update,
 };
+
+use std::io::Write;
 
 use crate::args::{self, Parsed};
 use crate::secret::{self, StdinOnce};
@@ -13,10 +16,28 @@ use crate::write::{self, CreateOptions, Format, ImportOptions};
 use crate::Fail;
 
 /// The names of the secrets a command may take, each as `-file`, `-env` or `-stdin`.
-const SECRETS: &[&str] = &["key", "password", "unlock-token", "owner-key"];
+const SECRETS: &[&str] = &[
+    "key",
+    "password",
+    "unlock-token",
+    "owner-key",
+    "access-key",
+    "new-key",
+    "new-password",
+    "new-owner-key",
+];
 
 /// The `--<secret>-stdin` flags: boolean, so the parser must not read a value after them.
-const SECRET_STDIN: &[&str] = &["key-stdin", "password-stdin", "unlock-token-stdin", "owner-key-stdin"];
+const SECRET_STDIN: &[&str] = &[
+    "key-stdin",
+    "password-stdin",
+    "unlock-token-stdin",
+    "owner-key-stdin",
+    "access-key-stdin",
+    "new-key-stdin",
+    "new-password-stdin",
+    "new-owner-key-stdin",
+];
 
 fn is_secret_name(name: &str) -> bool {
     SECRETS
@@ -139,19 +160,31 @@ pub fn check(args: &[String]) -> Result<(), Fail> {
 }
 
 pub fn keygen(args: &[String]) -> Result<(), Fail> {
-    let p = parse(args, &["access"], &[])?;
+    let p = parse(args, &["access", "unlock-token", "file-unlock-token"], &[])?;
     if !p.positional.is_empty() {
         return Err(Fail::Usage("keygen takes no <file>".to_owned()));
+    }
+    let kinds = u8::from(p.flag("access")) + u8::from(p.flag("unlock-token")) + u8::from(p.flag("file-unlock-token"));
+    if kinds > 1 {
+        return Err(Fail::Usage(
+            "keygen makes one kind of key: --access, --unlock-token or --file-unlock-token (or an owner key, with none)".to_owned(),
+        ));
     }
     let key = if p.flag("access") {
         let mut stdin = StdinOnce::default();
         let owner = secret::resolve(&p, "owner-key", &mut stdin)?
             .ok_or_else(|| Fail::Usage("keygen --access needs the owner key: --owner-key-file, --owner-key-env or --owner-key-stdin".to_owned()))?;
         generate_access_key(&owner)?
+    } else if p.flag("unlock-token") {
+        // A token for an online access grant (spec 7.7): the owner mints it, puts it in the grant, and gives it out.
+        generate_unlock_token()?
+    } else if p.flag("file-unlock-token") {
+        // A token for an online file lock (spec 6.8.2).
+        generate_file_unlock_token()?
     } else {
         generate_key()?
     };
-    // The one command that prints a secret: the whole point is to emit a new key.
+    // The one command that prints a secret: the whole point is to emit a new key or token.
     println!("{key}");
     Ok(())
 }
@@ -479,6 +512,210 @@ pub fn convert(args: &[String]) -> Result<(), Fail> {
         // Data to data: no JAZMIN file on either side.
         _ => Err(Fail::Usage("convert needs a .jzm file on one side and a data file on the other".to_owned())),
     }
+}
+
+// --- stored files (spec 6.8) ---
+
+pub fn list_files(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &[])?;
+    let reader = open(&p)?;
+    print(&describe::describe(&reader, "files")?);
+    Ok(())
+}
+
+pub fn get_file(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["path", "out"])?;
+    let stored = p.opt("path").ok_or_else(|| Fail::Usage("get-file needs --path <stored path>".to_owned()))?;
+    let reader = open(&p)?;
+    // Streamed block by block, so a large stored file never all sits in memory.
+    let mut out: Box<dyn Write> = match p.opt("out") {
+        Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path)?)),
+        None => Box::new(std::io::stdout().lock()),
+    };
+    let mut bytes = 0u64;
+    for block in reader.open_file(stored)? {
+        let block = block?;
+        bytes += block.len() as u64;
+        out.write_all(&block)?;
+    }
+    out.flush()?;
+    drop(out);
+    // Writing to a file, report it as JSON; to stdout, the bytes themselves are the output.
+    if let Some(path) = p.opt("out") {
+        print(&Json::Object(vec![
+            ("file".to_owned(), Json::String(path.to_owned())),
+            ("bytes".to_owned(), Json::Number(bytes.to_string())),
+        ]));
+    }
+    Ok(())
+}
+
+pub fn put_file(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["path", "from", "media-type", "groups", "lock"])?;
+    let path = file(&p)?;
+    let (key, password) = key_password(&p)?;
+    let stored = p.opt("path").ok_or_else(|| Fail::Usage("put-file needs --path <stored path>".to_owned()))?;
+    let from = p.opt("from").ok_or_else(|| Fail::Usage("put-file needs --from <data file>".to_owned()))?;
+    let groups = p.opt("groups").map(|g| g.split(',').map(|s| s.trim().to_owned()).collect()).unwrap_or_default();
+    let store = StoreFile {
+        path: stored.to_owned(),
+        media_type: p.opt("media-type").map(str::to_owned),
+        groups,
+        lock: p.opt("lock").map(str::to_owned),
+        ..StoreFile::default()
+    };
+    // Stored from the path, a block at a time; one whose path is there already takes its place.
+    let changes = Append {
+        key,
+        password,
+        add_files: vec![AddFile {
+            file: store,
+            content: FileContent::Path(std::path::PathBuf::from(from)),
+        }],
+        ..Append::default()
+    };
+    append(path, &changes)?;
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("stored".to_owned(), Json::String(stored.to_owned())),
+    ]));
+    Ok(())
+}
+
+// --- the owner's key service: unlock tokens for online keys and locks (spec 7.7, 6.8.2) ---
+
+/// The owner key a key-service command needs (the file's own key), with a shared `StdinOnce` for other secrets.
+fn owner_key(p: &Parsed, stdin: &mut StdinOnce, command: &str) -> Result<String, Fail> {
+    secret::resolve(p, "key", stdin)?.ok_or_else(|| Fail::Usage(format!("{command} needs the owner key: --key-file, --key-env or --key-stdin")))
+}
+
+pub fn issue_unlock_token_cmd(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &[])?;
+    let path = file(&p)?;
+    let mut stdin = StdinOnce::default();
+    let owner = owner_key(&p, &mut stdin, "issue-unlock-token")?;
+    let access = secret::resolve(&p, "access-key", &mut stdin)?
+        .ok_or_else(|| Fail::Usage("issue-unlock-token needs the access key: --access-key-file, --access-key-env or --access-key-stdin".to_owned()))?;
+    // Emits a secret, as keygen does: the unlock token for the online key.
+    println!("{}", issue_unlock_token(path, &owner, &access, None)?);
+    Ok(())
+}
+
+pub fn list_unlock_tokens_cmd(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &[])?;
+    let path = file(&p)?;
+    let mut stdin = StdinOnce::default();
+    let owner = owner_key(&p, &mut stdin, "list-unlock-tokens")?;
+    let tokens = list_unlock_tokens(path, &owner)?;
+    print(&Json::Array(
+        tokens
+            .iter()
+            .map(|t| {
+                Json::Object(vec![
+                    ("keyId".to_owned(), Json::String(t.key_id.clone())),
+                    ("label".to_owned(), maybe_string(t.label.as_deref())),
+                    ("expires".to_owned(), maybe_number(t.expires)),
+                    ("token".to_owned(), Json::String(t.token.clone())),
+                ])
+            })
+            .collect(),
+    ));
+    Ok(())
+}
+
+pub fn issue_file_unlock_token_cmd(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["lock"])?;
+    let path = file(&p)?;
+    let lock = p
+        .opt("lock")
+        .ok_or_else(|| Fail::Usage("issue-file-unlock-token needs --lock <lock id>".to_owned()))?;
+    let mut stdin = StdinOnce::default();
+    let owner = owner_key(&p, &mut stdin, "issue-file-unlock-token")?;
+    println!("{}", issue_file_unlock_token(path, &owner, lock)?);
+    Ok(())
+}
+
+pub fn list_file_unlock_tokens_cmd(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &[])?;
+    let path = file(&p)?;
+    let mut stdin = StdinOnce::default();
+    let owner = owner_key(&p, &mut stdin, "list-file-unlock-tokens")?;
+    let tokens = list_file_unlock_tokens(path, &owner)?;
+    print(&Json::Array(
+        tokens
+            .iter()
+            .map(|t| {
+                Json::Object(vec![
+                    ("lockId".to_owned(), Json::String(t.lock_id.clone())),
+                    ("kind".to_owned(), Json::String(t.kind.name().to_owned())),
+                    ("keyService".to_owned(), maybe_string(t.key_service.as_deref())),
+                    ("token".to_owned(), Json::String(t.token.clone())),
+                ])
+            })
+            .collect(),
+    ));
+    Ok(())
+}
+
+// --- key rotation (spec 7.4) ---
+
+pub fn rotate_key_cmd(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["kdf-iterations"])?;
+    let path = file(&p)?;
+    let mut stdin = StdinOnce::default();
+    let key = secret::resolve(&p, "key", &mut stdin)?;
+    let password = secret::resolve(&p, "password", &mut stdin)?;
+    let new_key = secret::resolve(&p, "new-key", &mut stdin)?;
+    let new_password = secret::resolve(&p, "new-password", &mut stdin)?;
+    let kdf = whole(&p, "kdf-iterations")?.map(|n| n as u32);
+    // The caller supplies the new key or password, so nothing secret is printed.
+    let bytes = rotate_key(path, key.as_deref(), password.as_deref(), new_key.as_deref(), new_password.as_deref(), kdf)?;
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("bytes".to_owned(), Json::Number(bytes.to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn rotate_owner_key_cmd(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &[])?;
+    let path = file(&p)?;
+    let mut stdin = StdinOnce::default();
+    let key = owner_key(&p, &mut stdin, "rotate-owner-key")?;
+    let new_key = secret::resolve(&p, "new-owner-key", &mut stdin)?;
+    let done = rotate_owner_key(path, &key, new_key.as_deref())?;
+    // Emits new secrets: the new owner key, and a fresh access key for each live grant, to give out again.
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("ownerKey".to_owned(), Json::String(done.owner_key)),
+        (
+            "accessKeys".to_owned(),
+            Json::Array(
+                done.access_keys
+                    .iter()
+                    .map(|k| {
+                        Json::Object(vec![
+                            ("previous".to_owned(), Json::String(k.previous.clone())),
+                            ("key".to_owned(), Json::String(k.key.clone())),
+                            ("label".to_owned(), maybe_string(k.label.as_deref())),
+                            ("online".to_owned(), Json::Bool(k.online)),
+                            ("expires".to_owned(), maybe_number(k.expires)),
+                            ("unlockToken".to_owned(), maybe_string(k.unlock_token.as_deref())),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ]));
+    Ok(())
+}
+
+fn maybe_string(value: Option<&str>) -> Json {
+    value.map(|s| Json::String(s.to_owned())).unwrap_or(Json::Null)
+}
+
+fn maybe_number(value: Option<i64>) -> Json {
+    value.map(|n| Json::Number(n.to_string())).unwrap_or(Json::Null)
 }
 
 /// Reads and parses a JSON file (a spec), a usage error when it is not JSON.
