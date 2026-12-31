@@ -52,6 +52,25 @@ final class WriteTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: path), "giving the writer up leaves the path untouched")
     }
 
+    func testAppendAddsRows() throws {
+        let path = tempPath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let fields = [AField(name: "id", kind: .int, children: [])]
+
+        let create = try JazminWriter.create(path: path, options: CreateOptions(columns: [JazminColumn(name: "id", type: .int)]))
+        try create.rows(encodeArrow(fields: fields, rows: [[.int(1)], [.int(2)]]))
+        try create.finish()
+
+        let append = try JazminWriter.append(path: path)
+        try append.rows(encodeArrow(fields: fields, rows: [[.int(3)], [.int(4)], [.int(5)]]))
+        let written = try append.finish()
+        XCTAssertEqual(written.first?.inserted, 3)
+
+        let reader = try JazminReader(path: path)
+        defer { reader.close() }
+        XCTAssertEqual(try reader.count(), 5)
+    }
+
     func testCallsOnAFinishedWriterThrow() throws {
         let path = tempPath()
         defer { try? FileManager.default.removeItem(atPath: path) }

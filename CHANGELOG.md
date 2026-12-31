@@ -122,6 +122,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
   nested list and object columns, column and sort order, metadata and indexes, many tables, stored files, encryption
   with a key or a password, and the cases a writer must refuse). Appends and updates (`sequences`), CSV-vector
   writing, and the files read back by the JavaScript and .NET libraries in CI follow. **No format or crypto change.**
+- **Swift: appends, updates and shared files (`#571`, step 2g, work in progress).**
+  `JazminWriter.append(path:options:)` adds rows after a file's last version and `update(path:options:)` writes it
+  again with changes (delete a filter's rows, set or remove masks, grant and revoke access keys, change locks and the
+  document's settings). `CreateOptions` now also writes a **shared file** (`access` with partitions, column groups and
+  grants; `locks`; `package`). Keys, passwords and unlock tokens in grants and locks are passed to the C interface as
+  named secrets, never in the options JSON (the binding manages a `jazmin_secrets` set for you). New option types:
+  `AppendOptions`, `UpdateOptions`, `TableChange`, `AccessOptions`, `Grant`, `GrantEdit`, `Access`, `LockSpec`,
+  `Mask`. With these the binding passes the append-and-update part of the suite's **`sequences`** level (112 checks:
+  grants, limits, masks, stored files and files-with-a-key); change files (`writeChanges`/`applyChanges`) and the
+  one-writer concurrency cases are the next slice. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

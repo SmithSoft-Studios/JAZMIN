@@ -34,6 +34,7 @@ final class ConformanceTests: XCTestCase {
     func testFilesLevel() throws { try runLevel("files") }
     func testSignedLevel() throws { try runLevel("signed") }
     func testWriteLevel() throws { try runWriteLevel() }
+    func testSequencesLevel() throws { try runSequencesLevel() }
 
     // MARK: - Running a level
 
@@ -569,9 +570,64 @@ final class ConformanceTests: XCTestCase {
         options.chunkRows = write.member("chunkRows")?.intValue.map(Int.init)
         options.codec = write.member("codec")?.string
         options.kdfIterations = write.member("kdfIterations")?.intValue.map(Int.init)
+        if let access = write.member("access") { options.access = accessOptions(access) }
+        options.locks = lockSpecs(write.member("locks"))
+        // The write spec's `edit` becomes the document's package { edit } (even when edit is null).
+        if let edit = write.member("edit") { options.package = .object(["edit": jazminValue(edit)]) }
         options.key = write.member("key")?.string
         options.password = write.member("password")?.string
         return options
+    }
+
+    private func accessOptions(_ access: JSONValue) -> AccessOptions {
+        var options = AccessOptions()
+        options.partitionBy = access.member("partitionBy")?.string
+        if case .object(let pairs)? = access.member("columnGroups") {
+            var groups: [String: [String]] = [:]
+            for (name, cols) in pairs { groups[name] = (cols.array ?? []).compactMap { $0.string } }
+            options.columnGroups = groups
+        }
+        if let grants = access.member("grants")?.array { options.grants = grants.map { grant($0) } }
+        if case .bool(let b)? = access.member("regroup") { options.regroup = b }
+        return options
+    }
+
+    private func grant(_ g: JSONValue) -> Grant {
+        var grant = Grant(key: g.member("key")?.string ?? "")
+        grant.rows = accessValue(g.member("rows"))
+        grant.columns = accessValue(g.member("columns"))
+        grant.files = accessValue(g.member("files"))
+        grant.label = g.member("label")?.string
+        if let expires = g.member("expires")?.string { grant.expires = Date(timeIntervalSince1970: Double(isoToMillis(expires)) / 1000.0) }
+        grant.unlockToken = g.member("unlockToken")?.string
+        if let edit = g.member("edit") {
+            var grantEdit = GrantEdit()
+            grantEdit.columns = accessValue(edit.member("columns"))
+            if case .bool(let b)? = edit.member("add") { grantEdit.add = b }
+            if case .bool(let b)? = edit.member("delete") { grantEdit.delete = b }
+            grant.edit = grantEdit
+        }
+        return grant
+    }
+
+    private func accessValue(_ value: JSONValue?) -> Access? {
+        guard let value else { return nil }
+        if value.string == "*" { return .all }
+        if let names = value.array { return .names(names.compactMap { $0.string }) }
+        return nil
+    }
+
+    private func lockSpecs(_ value: JSONValue?) -> [LockSpec]? {
+        guard let locks = value?.array else { return nil }
+        return locks.map { lock in
+            var spec = LockSpec(id: lock.member("id")?.string ?? "")
+            spec.password = lock.member("password")?.string
+            spec.unlockToken = lock.member("unlockToken")?.string
+            spec.iterations = lock.member("iterations")?.intValue.map(Int.init)
+            spec.keyService = lock.member("keyService")?.string
+            if case .bool(let b)? = lock.member("online") { spec.online = b }
+            return spec
+        }
     }
 
     private func jazminColumns(_ columns: [JSONValue]) -> [JazminColumn] {
@@ -714,6 +770,172 @@ final class ConformanceTests: XCTestCase {
             for (key, value) in pairs { members[key] = jazminValue(value) }
             return .object(members)
         }
+    }
+
+    // MARK: - The sequences level (write a shared file, apply append/update steps, read it back)
+
+    // Step kinds this slice applies; change/apply (change files) and hold/release (concurrency) come in a later slice.
+    private static let sequenceStepOps: Set<String> = ["append", "update"]
+
+    private func runSequencesLevel() throws {
+        let dir = specRoot() + "/conformance/cases/sequences"
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir)
+            .filter { $0.hasSuffix(".json") }.sorted()
+        XCTAssertFalse(files.isEmpty, "no case files in \(dir)")
+
+        let tempRoot = NSTemporaryDirectory() + "jazmin-swift-sequences-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: tempRoot) }
+
+        var ran = 0, deferredCount = 0
+        var failures: [String] = []
+        var index = 0
+        for file in files {
+            let doc = try JSONValue.parse(readText(dir + "/" + file))
+            for rawCase in doc.member("cases")?.array ?? [] {
+                let c = try resolve(rawCase)
+                let id = c.member("id")?.string ?? "?"
+                let steps = c.member("steps")?.array ?? []
+                let stepOps = Set(steps.compactMap { stepOpAndBody($0)?.op })
+                let checkOps = Set((c.member("checks")?.array ?? []).compactMap { $0.member("do")?.member("op")?.string })
+                // A later slice handles change/apply/hold/release steps and the send check (a write performed as a check).
+                guard stepOps.isSubset(of: Self.sequenceStepOps), !checkOps.contains("send") else {
+                    deferredCount += 1
+                    continue
+                }
+                index += 1
+                let path = tempRoot + "/\(index).jzm"
+                let write = c.member("write") ?? .object([])
+                var stopped: String?
+                do {
+                    try writeCase(write, to: path)
+                    for step in steps {
+                        guard let (op, body) = stepOpAndBody(step) else { continue }
+                        let expect = body.member("expect")
+                        let before = expect != nil ? try? Data(contentsOf: URL(fileURLWithPath: path)) : nil
+                        do {
+                            try applyStep(op: op, body: body, write: write, path: path)
+                        } catch let error as JazminError {
+                            guard expect != nil else { throw error } // an unexpected refusal
+                            if let want = expect?.member("error")?.string, kindName(error) != want {
+                                stopped = "step \(op) refused with \(kindName(error)), expected \(want)"
+                            } else if let kept = refusalKept(path: path, before: before) {
+                                stopped = kept
+                            }
+                            if stopped != nil { break }
+                            continue // refused as the case expects
+                        }
+                        if expect != nil { stopped = "step \(op) was not refused"; break }
+                    }
+                } catch let error as JazminError {
+                    failures.append("\(id): \(error)")
+                    continue
+                }
+                if let stopped {
+                    failures.append("\(id): \(stopped)")
+                    continue
+                }
+                for check in c.member("checks")?.array ?? [] {
+                    ran += 1
+                    if let why = checkPath(check, path: path, fromMemory: false) {
+                        failures.append("\(id) \((check.member("do") ?? .null).serialized()): \(why)")
+                    }
+                }
+            }
+        }
+        print("Swift conformance level sequences: \(ran) checks run, \(deferredCount) deferred, \(failures.count) failed")
+        XCTAssertTrue(failures.isEmpty, "level sequences:\n" + failures.joined(separator: "\n"))
+    }
+
+    private func stepOpAndBody(_ step: JSONValue) -> (op: String, body: JSONValue)? {
+        if case .object(let pairs) = step, let first = pairs.first { return (first.0, first.1) }
+        return nil
+    }
+
+    /// After a step the case says must be refused: the file must be byte-identical to before and no lock left behind
+    /// (spec 11.1, 11.2). Returns why not, or nil when all is well.
+    private func refusalKept(path: String, before: Data?) -> String? {
+        let after = try? Data(contentsOf: URL(fileURLWithPath: path))
+        if after != before { return "the file changed after a refused step" }
+        if FileManager.default.fileExists(atPath: path + ".lock") { return "a lock was left after a refused step" }
+        return nil
+    }
+
+    private func applyStep(op: String, body: JSONValue, write: JSONValue, path: String) throws {
+        let columns = write.member("columns")?.array ?? []
+        let inserts = body.member("insert")?.array ?? []
+        let writer: JazminWriter
+        let table: String?
+        if op == "append" {
+            writer = try JazminWriter.append(path: path, options: appendOptions(body, write: write))
+            table = nil
+        } else {
+            writer = try JazminWriter.update(path: path, options: try updateOptions(body, write: write))
+            table = "" // an update gives rows by the table's name; "" is the table with no name
+        }
+        do {
+            try writer.rows(try encodeInsert(columns: columns, rows: inserts), table: table)
+            for stored in body.member("addFiles")?.array ?? [] {
+                try writer.file(fileSpec(stored), bytes: try storedBytes(stored.member("content") ?? .object([])))
+            }
+            try writer.finish()
+        } catch {
+            writer.close()
+            throw error
+        }
+    }
+
+    private func encodeInsert(columns: [JSONValue], rows: [JSONValue]) throws -> [UInt8] {
+        let given = columns.filter { column in
+            let name = column.member("name")?.string ?? ""
+            return rows.contains { $0.member(name) != nil }
+        }
+        let used = given.isEmpty ? Array(columns.prefix(1)) : given
+        let fields = used.map { arrowField($0) }
+        let physicalRows = try rows.map { row in
+            try used.map { column in
+                try physical(row.member(column.member("name")?.string ?? "") ?? .null,
+                             type: column.member("type")?.string ?? "string", column: column)
+            }
+        }
+        return encodeArrow(fields: fields, rows: physicalRows)
+    }
+
+    private func appendOptions(_ body: JSONValue, write: JSONValue) -> AppendOptions {
+        var options = AppendOptions()
+        if let grants = body.member("grants")?.array { options.grants = grants.map { grant($0) } }
+        options.removeFiles = (body.member("removeFiles")?.array)?.compactMap { $0.string }
+        options.key = write.member("key")?.string
+        options.password = write.member("password")?.string
+        return options
+    }
+
+    private func updateOptions(_ body: JSONValue, write: JSONValue) throws -> UpdateOptions {
+        var options = UpdateOptions()
+        if let grants = body.member("grants")?.array { options.grants = grants.map { grant($0) } }
+        options.revoke = (body.member("revoke")?.array)?.compactMap { $0.string }
+        var change = TableChange()
+        if let delete = body.member("delete") { change.delete = delete.serialized() }
+        if case .object(let pairs)? = body.member("masks") {
+            var masks: [String: Mask?] = [:]
+            for (column, mask) in pairs {
+                if mask.isNull {
+                    masks.updateValue(nil, forKey: column) // null takes the mask away
+                } else {
+                    masks[column] = Mask(lock: mask.member("lock")?.string ?? "",
+                                         show: jazminValue(mask.member("show") ?? .null),
+                                         rows: mask.member("rows").map { $0.serialized() })
+                }
+            }
+            change.masks = masks
+        }
+        if change.delete != nil || change.masks != nil { options.tables = ["": change] }
+        if let edit = body.member("edit") { options.package = .object(["edit": jazminValue(edit)]) }
+        options.removeFiles = (body.member("removeFiles")?.array)?.compactMap { $0.string }
+        options.locks = lockSpecs(body.member("locks"))
+        options.key = write.member("key")?.string
+        options.password = write.member("password")?.string
+        return options
     }
 
     // MARK: - Publisher signatures (spec 4.4)
