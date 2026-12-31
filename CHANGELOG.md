@@ -136,8 +136,9 @@ numbers: their releases are under "Python package" and "Java library" headings.
   out a CSV document's columns and `JazminWriter.csv(_:…)` adds its rows (fed whole or in pieces), alongside the
   reader's existing `exportCSV`. With these the binding passes the suite's **`sequences`** level in full (663 checks)
   and the **CSV vectors** (279 reads, 29 writes), and every level, with **0 deferred** across the whole suite — the
-  Swift **implementation is now feature-complete**; the files it writes read back by the JavaScript and .NET libraries
-  in CI, and packaging (an XCFramework in its own repository), remain. **No format or crypto change.**
+  Swift **implementation is now feature-complete**, and a CI job has the JavaScript and .NET libraries read back every
+  file it writes (the write and sequences levels) — the same cross-read the Rust core, the C interface and Java run;
+  only packaging (an XCFramework in its own repository) remains. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

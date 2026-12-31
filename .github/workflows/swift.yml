@@ -55,3 +55,55 @@ jobs:
           swift test \
             -Xlinker -L"$GITHUB_WORKSPACE/rust/target/release" \
             -Xlinker -rpath -Xlinker "$GITHUB_WORKSPACE/rust/target/release"
+
+  # The Swift binding writes the write and sequences levels into JAZMIN_WRITTEN/swift, case by case, and the
+  # JavaScript and .NET libraries read every file (spec/conformance/README.md, "Writing"): what the Swift binding
+  # writes is read, unchanged, by the two reference implementations — the same cross-read ci.yml's core-writes job
+  # runs for the Rust core, the C interface and Java. On macOS, the Swift binding's home platform (decision 3).
+  swift-writes:
+    name: Swift writes, JavaScript and .NET read
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The folder the write and sequences levels are written to
+        run: echo "JAZMIN_WRITTEN=$RUNNER_TEMP/written" >> "$GITHUB_ENV"
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c --features test-roots
+
+      - name: Make the C library loadable at an rpath and give the package its header
+        run: |
+          install_name_tool -id @rpath/libjazmin_c.dylib rust/target/release/libjazmin_c.dylib
+          cp rust/jazmin-c/include/jazmin.h swift/Sources/CJazmin/jazmin.h
+          cp rust/jazmin-c/include/jazmin.h swift/Sources/CJazminTestRoots/jazmin.h
+
+      - name: The Swift binding writes the write and sequences levels
+        working-directory: swift
+        run: |
+          swift test \
+            --filter 'ConformanceTests/(testWriteLevel|testSequencesLevel)' \
+            -Xlinker -L"$GITHUB_WORKSPACE/rust/target/release" \
+            -Xlinker -rpath -Xlinker "$GITHUB_WORKSPACE/rust/target/release"
+          test "$(ls "$JAZMIN_WRITTEN/swift" | wc -l)" -ge 118
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          check-latest: true
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+      - name: The JavaScript library reads what Swift wrote
+        working-directory: js
+        run: |
+          npm ci
+          node --test test/conformance-write.test.js
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: The .NET library reads what Swift wrote
+        working-directory: dotnet
+        run: dotnet test --configuration Release --filter "FullyQualifiedName~Conformance"

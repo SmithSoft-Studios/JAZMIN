@@ -130,8 +130,9 @@ writes shared files (`access`/`locks`/`package`), with grant keys and lock passw
 (`JazminReader.writeChanges`, `JazminWriter.applyChanges` with `dryRun`, `JazminColumn.mask`) and **CSV both ways**
 (`Jazmin.csvColumns`, `JazminWriter.csv`, plus the reader's `exportCSV`) complete the write surface: the package
 passes the **`sequences`** level in full (663 checks), the **CSV vectors** (279 reads, 29 writes), and **every level
-with 0 deferred**. The **Swift implementation is feature-complete**. **Next: the files it writes read back by
-JavaScript and .NET in CI, then packaging.**
+with 0 deferred**. The **Swift implementation is feature-complete**, and the `swift-writes` CI job (swift.yml) has the
+JavaScript and .NET libraries read back every file it writes (write and sequences levels into `JAZMIN_WRITTEN/swift`),
+the same cross-read ci.yml's `core-writes` runs for the Rust core, the C interface and Java. **Next (release-time): packaging.**
 `.github/workflows/swift.yml` builds the C library on
 a macOS runner, gives the
 dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and

@@ -8847,5 +8847,5 @@ _ = try writer.finish()
 - **`JazminWriter.csv(_:table:how:delimiter:more:)`** adds rows from CSV text, matched to the file's columns by name.
   Give the whole document in one call, or stream it in pieces with `more: true` on every piece but the last.
 - Going the other way, `JazminReader.exportCSV(…)` writes a query's rows out as CSV.
-- **Proved against the suite's CSV vectors** (279 reads, 29 writes). The Swift binding is **feature-complete**; the
-  files it writes read back by the JavaScript and .NET libraries in CI, and packaging, remain.
+- **Proved against the suite's CSV vectors** (279 reads, 29 writes). The Swift binding is **feature-complete**, and a
+  CI job has the JavaScript and .NET libraries read back every file it writes; only packaging remains.
