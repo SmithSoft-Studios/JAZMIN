@@ -61,7 +61,8 @@ When a writer appends (RFC §11.2 step 8, "a new header … and a new trailer"),
 
 A **full write** (a new file, RFC §11.1) and a **compaction** (RFC §11.2, which has `append_count` 0 and clears the
 APPENDED flag) write no `previous` (there is no previous version in the file) and `note` is the note for version 0,
-if any. Nothing else in §11.2 changes.
+if any. Nothing else in §11.2 changes. A compaction therefore **collapses the file to a single version**, discarding
+the earlier versions' bytes and their notes — the existing, intentional way to drop a file's history.
 
 ### Reading the versions (addition to RFC §11)
 
@@ -153,11 +154,23 @@ optional `note` at create. The writer change is additive and is itself covered b
 - A conformance level (or an extension of `sequences`) that lists versions and reads a table `asOf` each, across all
   runners, so JS, .NET, the core and the bindings agree byte-for-byte on the listing and on each version's rows.
 
-## Open questions for the owner
+## Open questions — recommendations for the owner's decision
 
-1. **Version numbering surfaced to users.** Use `append_count` (0 = the full write, *k* after *k* appends) as the
-   version number, as above? Or a 1-based count? The proposal uses `append_count` because it is already in the header.
-2. **`note` at create.** Offer a note for version 0 (at `create`/full write), or only on `append`? The proposal
-   allows both; version 0's note is the create note.
-3. **`--as-of` reach.** Should `--as-of` be accepted by every read command (`query`, `count`, `get`, `inspect`,
-   `schema`), or only `query` and a dedicated `versions`? The proposal allows all, since each merely opens the file.
+1. **Version numbering surfaced to users.** `append_count` (0-based: 0 = the full write, *k* after *k* appends), or a
+   1-based count?
+   **Recommendation: 0-based, `= append_count`.** It is the number already in the header, so `asOf k` is a direct
+   lookup with no off-by-one for six implementations to translate (a parity risk the project guards against); it is
+   consistent with compaction (which resets `append_count` to 0, so a compacted file is version 0 again); and the
+   listing's `writtenAt` and `note` keep each entry self-describing despite "version 0" reading oddly at first.
+2. **`note` at create.** Only on `append`, or on every full version write?
+   **Recommendation: on every write that makes a version — `create`, `append` and `compaction`.** It is one optional
+   header field on every version, so uniform is less code and less to test across the libraries than an append-only
+   special case; version 0 ("initial import …") and a compacted version ("compacted …") both benefit, which is the
+   "what happened to this file" story itself.
+3. **`--as-of` reach.** Every read command, or only `query` and a dedicated `versions`?
+   **Recommendation: every read-only command (`query`, `get`, `count`, `inspect`, `schema`, `verify`, `check`), and
+   refused on every write/management command.** `as-of` is only an open-time choice of trailer, so honouring it on
+   every read path is the uniform, simpler design; an allowlist of some reads would be arbitrary. The real boundary is
+   read vs write: a historical version cannot be appended to or modified (the format is linear and append-only, with
+   no branching), so `append`, `update`, `write-changes`, `apply-changes`, `rotate-*` and `put-file` MUST reject
+   `--as-of` with a usage error.
