@@ -74,6 +74,12 @@ public sealed class JazminReadOptions
     /// <summary>The table to read, by name (default: the first). See <see cref="JazminReader.Tables"/>.</summary>
     public string? Table { get; set; }
 
+    /// <summary>
+    /// Open the file as of an earlier version (spec 11.3): the version number from <see cref="JazminReader.Versions"/>.
+    /// 0 is the full write; k is the file after k appends. Default: the newest. A value past the newest is an error.
+    /// </summary>
+    public int? AsOf { get; set; }
+
     /// <summary>Internal (<see cref="JazminReader.Refresh"/>): the key the last version derived from <see cref="Password"/>.</summary>
     internal JazminReader.DerivedKey? Derived { get; set; }
 
@@ -93,8 +99,19 @@ public sealed class JazminReadOptions
         Priority = Priority,
         _maxDegreeOfParallelism = _maxDegreeOfParallelism,
         Table = table,
+        AsOf = AsOf,
     };
 }
+
+/// <summary>One version a file holds (spec 11.3), as <see cref="JazminReader.Versions"/> gives it.</summary>
+/// <param name="Version">The version number: 0 is the full write, k is the file after k appends.</param>
+/// <param name="WrittenAt">When this version was written.</param>
+/// <param name="Note">The note given when this version was written, or null.</param>
+/// <param name="Rows">Each table's live row count at this version, in the file's table order.</param>
+public sealed record JazminVersion(int Version, DateTimeOffset WrittenAt, string? Note, IReadOnlyList<JazminVersionTable> Rows);
+
+/// <summary>A table's live row count at a version (<see cref="JazminVersion.Rows"/>).</summary>
+public sealed record JazminVersionTable(string Table, long Rows);
 
 public sealed class JazminQueryOptions
 {
@@ -989,6 +1006,54 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         if (_path is null) throw new JazminValidationException("Changed and Refresh need a reader opened from a file path, not from bytes or a stream");
     }
 
+    /// <summary>Decodes the header whose section is <paramref name="href"/>, with the file's header key (the key, salt and
+    /// file id are the same across versions, spec 11.2).</summary>
+    private HeaderDef VersionHeader(SectionRef href)
+    {
+        var section = Read(href.Offset, href.Length);
+        RefuseBrotli(section, FormatConstants.HeaderSectionId);
+        var key = _access is not null ? AccessCrypto.HeaderKey(_access.HeaderSecret, _salt) : _keys?.HeaderKey;
+        return Catalog.DecodeHeader(SectionCodec.Decode(section, key, _fileId, FormatConstants.HeaderSectionId, plainFile: _access is null && _keys is null));
+    }
+
+    /// <summary>
+    /// The versions this file holds (spec 11.3), newest first. Version 0 is the full write; version k is the file after
+    /// k appends. Open an earlier version with <see cref="JazminReadOptions.AsOf"/>. The walk follows each header's
+    /// <c>previous</c>, falling back to the backward trailer scan for a version written without it, so every file -
+    /// including those from formats 1.0 to 1.7.x - enumerates. For an access-controlled file this needs the owner key,
+    /// because each version's header is the owner's (spec 7.6).
+    /// </summary>
+    public IReadOnlyList<JazminVersion> Versions()
+    {
+        if (_access is { IsOwner: false })
+            throw new JazminKeyException("Listing versions needs the owner key for an access-controlled file");
+        var size = _fileBytes;
+        var output = new List<JazminVersion>();
+        var href = _headerRef;
+        while (true)
+        {
+            var header = VersionHeader(href);
+            var version = header.AppendCount;
+            var rows = header.Tables.Select(t => new JazminVersionTable(t.Name, Math.Max(0, t.RowCount - t.DeletedCount))).ToList();
+            output.Add(new JazminVersion(version, DateTimeOffset.FromUnixTimeMilliseconds(version == 0 ? header.Created : header.Modified),
+                header.Note.Length == 0 ? null : header.Note, rows));
+            if (header.Previous != 0)
+            {
+                var trailer = TrailerAt(Read, (long)header.Previous, size);
+                if (trailer is null || trailer.Header.Offset >= href.Offset)
+                    throw new JazminFormatException("Version chain: a header's previous does not point to an earlier valid trailer");
+                href = trailer.Header;
+            }
+            else if (version > 0)
+            {
+                if (ScanTrailerBelow(Read, size, href.Offset) is { } step) href = step.Trailer.Header; // written without `previous` (spec 11.3)
+                else break;
+            }
+            else break;
+        }
+        return output;
+    }
+
     /// <summary>Internal (tests): the key derived from the password, or null.</summary>
     internal byte[]? DerivedKeyBytes => _derived?.Master;
 
@@ -1079,6 +1144,16 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         KdfIterations = iterations == 0 ? null : (int)Math.Min(iterations, int.MaxValue);
 
         var trailer = LocateTrailer(size, flags);
+        // Open as of an earlier version (spec 11.3): walk the version trailers newest-first by scanning (no header decode,
+        // so it works for every key), then use version k's trailer as the file's.
+        if (options.AsOf is { } k)
+        {
+            var chain = new List<(Trailer Trailer, long ValidEnd)> { (trailer, _validEnd) };
+            while (ScanTrailerBelow(Read, size, chain[^1].Trailer.Header.Offset) is { } step) chain.Add(step);
+            var newest = chain.Count - 1;
+            if (k > newest || k < 0) throw new JazminValidationException($"No version {k}: the newest version is {newest}");
+            (trailer, _validEnd) = chain[newest - k];
+        }
         _headerRef = trailer.Header;
         var headerSection = Read(trailer.Header.Offset, trailer.Header.Length);
         _headerEnvelope = headerSection[..Math.Min(headerSection.Length, FormatConstants.EnvelopeSize)]; // Changed: a copy of its own
@@ -1195,6 +1270,52 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         return trailer!;
     }
 
+    private static Trailer ParseTrailer(byte[] t) => new(
+        new SectionRef((long)BinaryPrimitives.ReadUInt64LittleEndian(t), (int)BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(8))),
+        new SectionRef((long)BinaryPrimitives.ReadUInt64LittleEndian(t.AsSpan(12)), (int)BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(20))),
+        new SectionRef((long)BinaryPrimitives.ReadUInt64LittleEndian(t.AsSpan(24)), (int)BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(32))));
+
+    /// <summary>Whether the 44 bytes <paramref name="t"/> are a valid trailer ending at <paramref name="at"/> + 44 (spec 4.2).</summary>
+    private static bool ValidTrailer(byte[] t, long at)
+    {
+        if (!t.AsSpan(40, 4).SequenceEqual(FormatConstants.Magic) || Crc32.Compute(t.AsSpan(0, 36)) != BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(36))) return false;
+        var p = ParseTrailer(t);
+        bool Inside(SectionRef r) => r.Offset >= FormatConstants.PreambleSize && r.Length >= 0 && r.Offset + r.Length <= at;
+        if (!Inside(p.Header) || (p.KeySlots.Length > 0 && !Inside(p.KeySlots)) || (p.Signature.Length > 0 && !Inside(p.Signature))) return false;
+        return Math.Max(p.Header.Offset + p.Header.Length, p.Signature.Length > 0 ? p.Signature.Offset + p.Signature.Length : 0) == at;
+    }
+
+    /// <summary>The valid trailer whose 44 bytes start at <paramref name="at"/>, or null: follows a header's <c>previous</c> (spec 11.3).</summary>
+    private static Trailer? TrailerAt(Func<long, int, byte[]> read, long at, long size)
+    {
+        if (at < FormatConstants.PreambleSize || at + FormatConstants.TrailerSize > size) return null;
+        var buf = read(at, FormatConstants.TrailerSize);
+        return ValidTrailer(buf, at) ? ParseTrailer(buf) : null;
+    }
+
+    /// <summary>The most recent valid trailer whose version ends at or before <paramref name="ceiling"/>, by the backward scan
+    /// of spec 11.2. Used to reach an earlier version when a header has no <c>previous</c> (spec 11.3) and to enumerate every
+    /// version. Returns the trailer and where its version ends (<c>at + 44</c>), or null when there is none down to the preamble.</summary>
+    private static (Trailer Trailer, long ValidEnd)? ScanTrailerBelow(Func<long, int, byte[]> read, long size, long ceiling)
+    {
+        const int block = 1 << 20;
+        var low = (long)FormatConstants.PreambleSize;
+        for (var end = Math.Min(ceiling, size); end > low + FormatConstants.TrailerSize; end -= block - FormatConstants.TrailerSize)
+        {
+            var start = Math.Max(low, end - block);
+            var bytes = read(start, (int)(end - start));
+            for (var i = bytes.AsSpan().LastIndexOf(FormatConstants.Magic); i >= 0; i = i > 0 ? bytes.AsSpan(0, i).LastIndexOf(FormatConstants.Magic) : -1)
+            {
+                var at = start + i - 40; // trailer start
+                if (at < low || at + FormatConstants.TrailerSize > ceiling) continue;
+                var candidate = read(at, FormatConstants.TrailerSize);
+                if (ValidTrailer(candidate, at)) return (ParseTrailer(candidate), at + FormatConstants.TrailerSize);
+            }
+            if (start == low) break;
+        }
+        return null;
+    }
+
     /// <summary>
     /// See <see cref="LocateTrailer"/>: <paramref name="read"/> reads the file. Also returns the last 44 bytes. With
     /// <paramref name="floor"/> (<see cref="Changed"/>), the scan stops at the trailers that end there: a null trailer
@@ -1202,18 +1323,8 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     /// </summary>
     private static (Trailer? Trailer, long ValidEnd, bool Recovered, byte[] Last) FindTrailer(Func<long, int, byte[]> read, long size, ushort flags, long floor = 0)
     {
-        static Trailer Parse(byte[] t) => new(
-            new SectionRef((long)BinaryPrimitives.ReadUInt64LittleEndian(t), (int)BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(8))),
-            new SectionRef((long)BinaryPrimitives.ReadUInt64LittleEndian(t.AsSpan(12)), (int)BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(20))),
-            new SectionRef((long)BinaryPrimitives.ReadUInt64LittleEndian(t.AsSpan(24)), (int)BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(32))));
-        static bool Valid(byte[] t, long at)
-        {
-            if (!t.AsSpan(40, 4).SequenceEqual(FormatConstants.Magic) || Crc32.Compute(t.AsSpan(0, 36)) != BinaryPrimitives.ReadUInt32LittleEndian(t.AsSpan(36))) return false;
-            var p = Parse(t);
-            bool Inside(SectionRef r) => r.Offset >= FormatConstants.PreambleSize && r.Length >= 0 && r.Offset + r.Length <= at;
-            if (!Inside(p.Header) || (p.KeySlots.Length > 0 && !Inside(p.KeySlots)) || (p.Signature.Length > 0 && !Inside(p.Signature))) return false;
-            return Math.Max(p.Header.Offset + p.Header.Length, p.Signature.Length > 0 ? p.Signature.Offset + p.Signature.Length : 0) == at;
-        }
+        static Trailer Parse(byte[] t) => ParseTrailer(t);
+        static bool Valid(byte[] t, long at) => ValidTrailer(t, at);
 
         var last = read(size - FormatConstants.TrailerSize, FormatConstants.TrailerSize);
         if (Valid(last, size - FormatConstants.TrailerSize) || (flags & FormatConstants.FlagAppended) == 0)
