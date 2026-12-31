@@ -6791,6 +6791,7 @@ npx @smithsoft-studios/jazmin --help          # or, installed in a project: npx 
 | `jazmin inspect <file>` | What the file holds, as JSON: format, encryption, tables, rows, chunks, sort order, columns, indexes, access and embedded files |
 | `jazmin query <file> --filter '<json>' --select a,b --offset n --limit n --format jsonl\|json\|csv` | The matching rows, as JSON lines (the default), a JSON array or CSV |
 | `jazmin query <file> --shape '<name>' \| --shape-file <shape.json> --filter '<json>' --format json\|xml` | The output of an export shape saved in the file (by name) or in a JSON file (section 21), as JSON (the default) or XML; `inspect` lists the saved shapes |
+| `jazmin get <file> --row n [--table T] [--select a,b]` | One row by its position (from 0), as a JSON object; a position past the end is a validation error |
 | `jazmin explain <file> --filter '<json>' --analyze` | How the query runs and, with `--analyze`, what it read (section 9.6) |
 | `jazmin advise <file> --column account` | Layout advice for lookups of a column (below) |
 | `jazmin convert <input> <output>` | JSON, JSON Lines, CSV or XML to `.jzm` (`--sorted-by a,b`), or `.jzm` to JSON, CSV or XML (`--filter`) |
@@ -6801,6 +6802,10 @@ npx @smithsoft-studios/jazmin --help          # or, installed in a project: npx 
 
 Every command takes `--help`. `--table <name>` picks a table in a file with
 several.
+
+Not yet in the native tool: `schema --as cs|ts` code generation (it stays the JavaScript CLI — the core has no code
+generator), and `explain` / `advise` (they wait on a query plan and index advice in the core). Use the JavaScript CLI
+for code generation in the meantime.
 
 **Keys** come from the environment, `JAZMIN_KEY`, `JAZMIN_PASSWORD` and
 `JAZMIN_UNLOCK_TOKEN`, or from files (`--key-file`, `--password-file`,
@@ -6854,6 +6859,8 @@ The read surface:
 jazmin inspect <file> [--what file|files|locks|masked|access|package|shapes]
 jazmin schema  <file> [--table T]
 jazmin query   <file> [--filter JSON] [--select a,b] [--offset N] [--limit N] [--reverse] [--format jsonl|json|csv] [--table T]
+jazmin query   <file> (--shape NAME | --shape-file F) [--format json|xml] [--root R] [--filter JSON] [--pretty] [--table T]
+jazmin get     <file> --row N [--table T] [--select a,b]
 jazmin count   <file> [--filter JSON] [--table T]
 jazmin verify  <file>          # who published it, and that it is unchanged
 jazmin check   <file> [--quick] # that every section is intact

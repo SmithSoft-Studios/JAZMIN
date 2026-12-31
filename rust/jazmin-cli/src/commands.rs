@@ -5,7 +5,7 @@
 use jazmin::{
     append, apply_changes, compact, describe, generate_access_key, generate_file_unlock_token, generate_key, generate_unlock_token, issue_file_unlock_token,
     issue_unlock_token, list_file_unlock_tokens, list_unlock_tokens, rotate_key, rotate_owner_key, update, value_text, verify_publisher, write_changes,
-    write_csv, AddFile, Append, ApplyOptions, Codec, FileContent, Json, OpenOptions, PublisherOptions, Query, Reader, Rows, StoreFile, Update,
+    write_csv, AddFile, Append, ApplyOptions, Codec, FileContent, Json, OpenOptions, PublisherOptions, Query, Reader, Rows, ShapeOptions, StoreFile, Update,
 };
 
 use std::io::Write;
@@ -105,8 +105,27 @@ pub fn schema(args: &[String]) -> Result<(), Fail> {
 }
 
 pub fn query(args: &[String]) -> Result<(), Fail> {
-    let p = parse(args, &["reverse"], &["filter", "select", "offset", "limit", "format", "delimiter", "table"])?;
+    let p = parse(
+        args,
+        &["reverse", "pretty"],
+        &[
+            "filter",
+            "select",
+            "offset",
+            "limit",
+            "format",
+            "delimiter",
+            "table",
+            "shape",
+            "shape-file",
+            "root",
+        ],
+    )?;
     let reader = open(&p)?;
+    // An export shape (spec 6.8): a saved one by name (--shape), or one from a file (--shape-file), as JSON or XML.
+    if p.opt("shape").is_some() || p.opt("shape-file").is_some() {
+        return query_shape(&reader, &p);
+    }
     let table = reader.table(p.opt("table"))?;
     let query = Query {
         select: p.opt("select").map(|s| s.split(',').map(|name| name.trim().to_owned()).collect()),
@@ -127,6 +146,57 @@ pub fn query(args: &[String]) -> Result<(), Fail> {
         }
         "json" => print(&Json::Array(rows(&table.rows(&query)?))),
         other => return Err(Fail::Usage(format!("format is '{other}', not jsonl, json or csv"))),
+    }
+    Ok(())
+}
+
+/// Exports an export shape (spec 6.8) as JSON or XML: a saved shape by name (`--shape`), or a shape read from a file
+/// (`--shape-file`). The shape, not a row query, decides the output, so `--select`/`--offset`/`--limit` do not apply;
+/// `--filter` narrows the rows, `--pretty` indents, and `--root` names the XML root element.
+fn query_shape(reader: &Reader, p: &Parsed) -> Result<(), Fail> {
+    let options = ShapeOptions {
+        filter: filter(p)?,
+        pretty: p.flag("pretty"),
+    };
+    let format = p.opt("format").unwrap_or("json");
+    if format != "json" && format != "xml" {
+        return Err(Fail::Usage(format!("a shape is exported as json or xml, not '{format}'")));
+    }
+    let root = p.opt("root").unwrap_or("rows");
+    // A saved shape is found by name and knows its table; a shape file is applied to the table given (or the first).
+    let shape_file = match p.opt("shape-file") {
+        Some(path) => Some(read_json(path)?),
+        None => None,
+    };
+    let text = match (p.opt("shape"), &shape_file) {
+        (Some(_), Some(_)) => return Err(Fail::Usage("give --shape or --shape-file, not both".to_owned())),
+        (Some(name), None) if format == "xml" => reader.saved_shape_xml(name, &options, root)?,
+        (Some(name), None) => reader.saved_shape_json(name, &options)?,
+        (None, Some(shape)) if format == "xml" => reader.table(p.opt("table"))?.shape_xml(shape, &options, root)?,
+        (None, Some(shape)) => reader.table(p.opt("table"))?.shape_json(shape, &options)?,
+        (None, None) => unreachable!("query_shape is called only with --shape or --shape-file"),
+    };
+    println!("{text}");
+    Ok(())
+}
+
+/// One row of a table by its position (spec 6.7), as a JSON object: `get <file> --row N`. A thin convenience over the
+/// windowed query (the N-th row in the table's order, counting from 0, deleted rows skipped), for scripts that want a
+/// single row without an array.
+pub fn get_row(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["row", "table", "select"])?;
+    let reader = open(&p)?;
+    let table = reader.table(p.opt("table"))?;
+    let n = whole(&p, "row")?.ok_or_else(|| Fail::Usage("get needs --row N (the row's position, from 0)".to_owned()))?;
+    let query = Query {
+        select: p.opt("select").map(|s| s.split(',').map(|name| name.trim().to_owned()).collect()),
+        offset: n,
+        limit: Some(1),
+        ..Query::default()
+    };
+    match rows(&table.rows(&query)?).into_iter().next() {
+        Some(row) => print(&row),
+        None => return Err(Fail::Jazmin(jazmin::Error::Validation(format!("no row at position {n}")))),
     }
     Ok(())
 }

@@ -161,9 +161,12 @@ writes, JavaScript and .NET read"). Stored files and keys are built too: `put-fi
 the owner's key service (`issue-unlock-token`/`list-unlock-tokens`, `issue-file-unlock-token`/`list-file-unlock-tokens`
 for online keys and locks), key rotation (`rotate-key`, `rotate-owner-key`), and `keygen --unlock-token` /
 `--file-unlock-token` to mint the tokens an online grant or lock needs. This completes the write and management
-surface. Still to add (a smaller slice): the read-side `schema --as cs|ts` code generation, `query --shape` export,
-`get --row`, `explain`, `advise`. No format change; the rotation/unlock-token commands drive the core's existing
-crypto (no crypto behaviour change), but as crypto-adjacent the owner merges that PR.
+surface. The read-side export shape and single-row getter are built too: `query --shape NAME`/`--shape-file FILE` runs
+a saved or a file-given export shape to JSON or XML (`--root`, `--pretty`), and `get <file> --row N` gives one row by
+its position. This completes the tool's surface over the core. Not carried: `schema --as cs|ts` code generation stays
+the JavaScript CLI (the owner's J-8 decision — the core has no code generator), and `explain`/`advise` wait on a query
+plan and index advice in the core. No format change; the rotation/unlock-token commands drive the core's existing
+crypto (no crypto behaviour change), but as crypto-adjacent the owner merges that PR (#679).
 
 ## Renderer fixes in 1.8.4 (1.7.7)
 
