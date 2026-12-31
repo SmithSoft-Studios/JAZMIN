@@ -18,3 +18,4 @@ go/go.sum text eol=lf
 *.sh text eol=lf
 cpp/** text eol=lf
 swift/** text eol=lf
+rust/** text eol=lf

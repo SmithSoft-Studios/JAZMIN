@@ -38,6 +38,8 @@ mod crypto;
 mod csv;
 mod decimal;
 mod der;
+/// Building what a file holds as JSON, shared by the C bindings and the command-line tool.
+pub mod describe;
 mod error;
 mod export;
 mod files;
