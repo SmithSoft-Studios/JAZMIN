@@ -8,28 +8,27 @@ import Foundation
 // test-only reader in ArrowIPC.swift, then read as the suite writes them (README, "Values").
 //
 // This step covers reading: open, count, describe, find/rows, get, verify, read-all, the access-control views
-// (access, locks, masked), opening a lock (unlock) and reading a masked column as one column (merged). The plain,
-// query, encrypted, shared and merged levels pass in full. The files level's stored-file reads (files, actions,
-// read-file, package, export shapes) and the signed level's publisher checks (verify-publisher) wait for later
-// slices, and are recorded as deferred rather than run. An operation the suite grows that is neither supported nor
-// deferred fails the run, so nothing new slips through unnoticed.
+// (access, locks, masked), opening a lock (unlock), reading a masked column as one column (merged), the stored files
+// (files, actions, read-file, read-file-range, package, saved shapes) and running an export shape (shape, to JSON and
+// to XML). The plain, query, encrypted, shared, merged and files levels pass in full. The signed level's publisher
+// checks (verify-publisher), and send (a write), wait for a later slice, and are recorded as deferred rather than
+// run. An operation the suite grows that is neither supported nor deferred fails the run, so nothing slips through.
 final class ConformanceTests: XCTestCase {
     // Operations this slice performs.
     static let supported: Set<String> = [
         "open", "count", "describe", "find", "rows", "get", "verify", "read-all",
         "access", "locks", "masked", "merged",
+        "files", "actions", "package", "shapes", "shape", "read-file", "read-file-range",
     ]
     // Operations a later slice will perform; recorded as deferred here, not run.
-    static let deferred: Set<String> = [
-        "send", "shapes", "package", "files", "actions", "shape",
-        "read-file", "read-file-range", "verify-publisher",
-    ]
+    static let deferred: Set<String> = ["send", "verify-publisher"]
 
     func testPlainLevel() throws { try runLevel("plain") }
     func testQueryLevel() throws { try runLevel("query") }
     func testEncryptedLevel() throws { try runLevel("encrypted") }
     func testSharedLevel() throws { try runLevel("shared") }
     func testMergedLevel() throws { try runLevel("merged") }
+    func testFilesLevel() throws { try runLevel("files") }
 
     // MARK: - Running a level
 
@@ -168,9 +167,57 @@ final class ConformanceTests: XCTestCase {
             return .object([("masked", .array(trimmed))])
         case "merged":
             return .object([("merged", try merged(reader, doIt, table: name))])
+        case "package":
+            return .object([("package", try JSONValue.parse(reader.describe(.package)))])
+        case "shapes":
+            return .object([("shapes", try view(reader, .shapes))])
+        case "files":
+            let files = (try view(reader, .files)).array ?? []
+            let projected = files.map { file -> JSONValue in
+                var pairs: [(String, JSONValue)] = []
+                for key in ["path", "type", "size", "sha256", "lock"] where file.member(key) != nil {
+                    pairs.append((key, file.member(key)!))
+                }
+                return .object(pairs)
+            }
+            return .object([("files", .array(projected))])
+        case "actions":
+            let path = doIt.member("path")?.string ?? ""
+            let files = (try view(reader, .files)).array ?? []
+            guard let file = files.first(where: { $0.member("path")?.string == path }) else {
+                throw JazminError(kind: .validation, message: "no such file: \(path)") // the caller's mistake, as the C library reports
+            }
+            return .object([("actions", file.member("actions") ?? .null)])
+        case "shape":
+            return try shape(reader, doIt, table: name)
+        case "read-file":
+            let bytes = try reader.readFile(doIt.member("path")?.string ?? "")
+            return .object([("file", .object([("size", .int(Int64(bytes.count))), ("sha256", .string(SHA256.hex(bytes)))]))])
+        case "read-file-range":
+            let start = UInt64(doIt.member("start")?.intValue ?? 0)
+            let end = doIt.member("end")?.intValue.map { UInt64($0) } ?? .max
+            let bytes = try reader.readFile(doIt.member("path")?.string ?? "", start: start, end: end)
+            return .object([("bytes", .string(Data(bytes).base64EncodedString()))])
         default:
             throw ConformanceError.unsupported(op)
         }
+    }
+
+    // MARK: - An export shape (spec 10.4)
+
+    private func shape(_ reader: JazminReader, _ doIt: JSONValue, table name: String?) throws -> JSONValue {
+        let shapeValue = doIt.member("shape") ?? .null
+        let isXML = doIt.member("format")?.string == "xml"
+        var options = ExportOptions()
+        if let filter = doIt.member("filter") { options.filter = filter.serialized() }
+        if let format = doIt.member("format")?.string { options.format = format == "xml" ? .xml : .json }
+        if !isXML, case .bool(true)? = doIt.member("pretty") { options.pretty = true }
+        if let root = doIt.member("root")?.string { options.root = root }
+        // A saved shape (a string) reads the table it was saved for, so no table is given.
+        let table: String? = shapeValue.string != nil ? nil : name
+        let out = try reader.export(table: table, shape: shapeValue.serialized(), options: options)
+        if isXML { return .object([("xml", .string(comparableXML(out)))]) }
+        return .object([("json", .string(compactJSON(out)))])
     }
 
     // MARK: - Masked columns as one column (spec 7.6.8)
@@ -536,4 +583,119 @@ private func daysFromCivil(_ year: Int, _ month: Int, _ day: Int) -> Int {
     let doy = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
     return era * 146097 + doe - 719468
+}
+
+// MARK: - Comparing an export shape's output
+
+/// JSON with every whitespace outside a string removed, keeping the key order the exporter wrote (the form the suite
+/// stores for a shape, README "The JSON of a shape").
+func compactJSON(_ text: String) -> String {
+    var out: [UInt8] = []
+    let bytes = Array(text.utf8)
+    var i = 0
+    var inString = false
+    while i < bytes.count {
+        let c = bytes[i]
+        if inString {
+            out.append(c)
+            if c == 0x5C, i + 1 < bytes.count { // a backslash escape: copy the next byte verbatim
+                i += 1
+                out.append(bytes[i])
+            } else if c == 0x22 {
+                inString = false
+            }
+        } else if c == 0x22 {
+            inString = true
+            out.append(c)
+        } else if c != 0x20 && c != 0x09 && c != 0x0A && c != 0x0D {
+            out.append(c)
+        }
+        i += 1
+    }
+    return String(decoding: out, as: UTF8.self)
+}
+
+private let xmlTokenRE = try! NSRegularExpression(pattern: #"<\?[^>]*\?>|<[^>"]*(?:"[^"]*"[^>"]*)*>|[^<]+"#)
+private let xmlAttrRE = try! NSRegularExpression(pattern: #"[ \t\r\n]([^ \t\r\n=]+)[ \t\r\n]*=[ \t\r\n]*"([^"]*)""#)
+private let xmlNameRE = try! NSRegularExpression(pattern: #"[^ \t\r\n]+"#)
+private let xmlRefRE = try! NSRegularExpression(pattern: #"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);"#)
+private let xmlSpace = CharacterSet(charactersIn: " \t\r\n")
+
+/// XML reduced to the one form the suite stores (README, "The XML of a shape"): no declaration, no whitespace-only
+/// text, an empty element as a start tag and an end tag, each value as an XML reader gives it (references resolved,
+/// line ends normalised) then escaped the one way. A pretty printer and a compact one then compare equal.
+func comparableXML(_ xml: String) -> String {
+    var out = ""
+    let whole = xml as NSString
+    for match in xmlTokenRE.matches(in: xml, range: NSRange(location: 0, length: whole.length)) {
+        let token = whole.substring(with: match.range)
+        if token.hasPrefix("<?") {
+            continue
+        } else if !token.hasPrefix("<") {
+            if !token.trimmingCharacters(in: xmlSpace).isEmpty { out += xmlText(token, attribute: false) }
+        } else if token.hasPrefix("</") {
+            out += "</" + String(token.dropFirst(2).dropLast()).trimmingCharacters(in: xmlSpace) + ">"
+        } else {
+            let empty = token.hasSuffix("/>")
+            let inner = String(token.dropFirst().dropLast(empty ? 2 : 1))
+            let innerNS = inner as NSString
+            let wholeInner = NSRange(location: 0, length: innerNS.length)
+            let name = xmlNameRE.firstMatch(in: inner, range: wholeInner).map { innerNS.substring(with: $0.range) } ?? ""
+            var attributes = ""
+            for attr in xmlAttrRE.matches(in: inner, range: wholeInner) {
+                let n = innerNS.substring(with: attr.range(at: 1))
+                let v = innerNS.substring(with: attr.range(at: 2))
+                attributes += " \(n)=\"\(xmlText(v, attribute: true))\""
+            }
+            out += "<\(name)\(attributes)>" + (empty ? "</\(name)>" : "")
+        }
+    }
+    return out
+}
+
+/// A text or attribute value as an XML reader gives it as written, then escaped the one way.
+private func xmlText(_ written: String, attribute: Bool) -> String {
+    var part: String
+    if attribute {
+        part = xmlReplace(written, #"\r\n|[\t\r\n]"#, " ") // a tab or line end in an attribute value becomes a space
+    } else {
+        part = written.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+    part = xmlDecodeRefs(part)
+    return part
+        .replacingOccurrences(of: "&", with: "&amp;")
+        .replacingOccurrences(of: "<", with: "&lt;")
+        .replacingOccurrences(of: ">", with: "&gt;")
+        .replacingOccurrences(of: "\"", with: "&quot;")
+}
+
+private func xmlReplace(_ text: String, _ pattern: String, _ with: String) -> String {
+    let regex = try! NSRegularExpression(pattern: pattern)
+    let ns = text as NSString
+    return regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: with)
+}
+
+private func xmlDecodeRefs(_ text: String) -> String {
+    let ns = text as NSString
+    let matches = xmlRefRE.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    if matches.isEmpty { return text }
+    let named = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'"]
+    var out = ""
+    var last = 0
+    for match in matches {
+        out += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+        let entity = ns.substring(with: match.range(at: 1))
+        if entity.first == "#" {
+            let hex = entity.hasPrefix("#x")
+            let digits = String(entity.dropFirst(hex ? 2 : 1))
+            if let code = UInt32(digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(code) {
+                out += String(scalar)
+            }
+        } else {
+            out += named[entity] ?? ""
+        }
+        last = match.range.location + match.range.length
+    }
+    out += ns.substring(with: NSRange(location: last, length: ns.length - last))
+    return out
 }

@@ -167,6 +167,34 @@ public final class JazminReader {
         return takeBytes(&buffer)
     }
 
+    /// The bytes of a stored file (spec 6.8), from `start` up to but not including `end`; the whole file by default.
+    /// A whole read is checked against the file's SHA-256. A path this key cannot see, or one behind a lock that is
+    /// not open, throws ``JazminError``.
+    public func readFile(_ path: String, start: UInt64 = 0, end: UInt64 = .max) throws -> [UInt8] {
+        let reader = try live()
+        var buffer = jazmin_buffer()
+        var error: OpaquePointer?
+        let status = try withCStrings([path]) { c in
+            jazmin_read_file(reader, c[0], start, end, &buffer, &error)
+        }
+        guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+        return takeBytes(&buffer)
+    }
+
+    /// Opens a stored file to stream block by block (holding about one block, not the whole file). A path this key
+    /// cannot see, or one behind a closed lock, throws before any block. The stream keeps working after the reader is
+    /// closed, and frees itself.
+    public func openFile(_ path: String) throws -> JazminFileStream {
+        let reader = try live()
+        var stream: OpaquePointer?
+        var error: OpaquePointer?
+        let status = try withCStrings([path]) { c in
+            jazmin_open_file(reader, c[0], &stream, &error)
+        }
+        guard status == Int32(JAZMIN_OK), let stream else { throw JazminError.take(status: status, error: error) }
+        return JazminFileStream(stream)
+    }
+
     /// Checks the whole file and reports what it found, as JSON text (`{"checkedBy", "sections", ...}`; the shape is
     /// documented in the C header and spec 6.9). Throws ``JazminError`` with ``JazminError/Kind/validation`` when the
     /// file does not hold together.

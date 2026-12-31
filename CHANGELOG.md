@@ -96,6 +96,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
   level in full (610 checks — the access-control views, partition and column-group visibility, locks opened and masked
   columns read) and the **`merged`** level in full (73 checks). Stored-file reads (the `files` level) and publisher
   verification (the `signed` level) follow. **No format or crypto change.**
+- **Swift: stored files and the `files` conformance level (`#571`, step 2d, work in progress).**
+  `JazminReader.readFile(_:start:end:)` reads a stored file (spec 6.8), whole or a byte range, and
+  `openFile(_:)` returns a `JazminFileStream` that streams it block by block (holding about one block, not the whole
+  file). With those, running a saved or inline export shape to JSON and to XML (`export`), and the files/actions/
+  package/shapes `describe` views, the binding now passes the suite's **`files`** level in full (820 checks — the file
+  list each key sees, a file whole and in part, the package settings and a file's actions, the saved shapes, and a
+  shape run to JSON and to XML with its links to other tables). Only the `signed` level (publisher signatures) is left
+  to read. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

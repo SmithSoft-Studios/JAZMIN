@@ -107,11 +107,14 @@ Arrow's Swift library does not read Timestamp, List or Struct (the Arrow v27.0.0
 those Swift cells blank, and JAZMIN uses all three), so it cannot stand in, and nothing of the reader ships in the
 package (rows stay raw Arrow IPC `Data`). **Step 2c, locks and masked columns:** `JazminReader.unlock` opens a lock
 (password, unlock token or both) for the life of the reader, and with the access/locks/masked `describe` views and a
-masked-column merge (`Query.maskedMerge`/`reveal` read back with `Jazmin.arrowColumns`) the package now passes the
-suite's `plain`, `query`, `encrypted`, **`shared`** (610 checks) and **`merged`** (73 checks) levels **in full**
-through `ConformanceTests`. Stored files (the `files` level: `JazminReader.readFile` and a file stream) and publisher
-verification (the `signed` level, which needs a test-roots build) are the next two slices, then writing, then
-packaging. `.github/workflows/swift.yml` builds the C library on a macOS runner, gives the
+masked-column merge (`Query.maskedMerge`/`reveal` read back with `Jazmin.arrowColumns`) the package passes the
+suite's `shared` (610 checks) and `merged` (73 checks) levels in full. **Step 2d, stored files:**
+`JazminReader.readFile` reads a stored file whole or by byte range and `openFile` streams it block by block
+(`JazminFileStream`); with those, running an export shape to JSON and XML, and the files/actions/package/shapes
+`describe` views, the package now passes `plain`, `query`, `encrypted`, `shared`, `merged` and **`files`** (820
+checks) **in full** through `ConformanceTests`. Only the `signed` level (publisher signatures, which needs a
+`--features test-roots` build and a test-only C declaration) is left to read; then writing, then packaging.
+`.github/workflows/swift.yml` builds the C library on a macOS runner, gives the
 dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and
 fixtures, like every other binding; the published package (a binary XCFramework in its own repository, decisions 1–2)
 is a release-time matter. The platform-neutral bulk also builds and tests on Linux in the official Swift container
