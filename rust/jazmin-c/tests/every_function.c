@@ -827,7 +827,7 @@ static void versions(void) {
     jazmin_buffer buffer = {NULL, 0, NULL};
     jazmin_error *error = NULL;
     const char *text;
-    uint64_t count;
+    uint64_t count = 0;
     int i;
 
     /* (a) The cross-library fixtures carry three versions (v0 "first write", +east-africa, +NA-dropped-1): newest
