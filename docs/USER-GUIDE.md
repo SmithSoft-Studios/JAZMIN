@@ -8725,7 +8725,7 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
   deleted or out-of-range row; **`reader.rows(start:count:table:)`** reads a window of **live** rows by position.
 - **`reader.describe(_:)`** returns the file's JSON for `.file` (the default), `.files`, `.locks`, `.masked`,
   `.access`, `.package` or `.shapes` — the same JSON every binding returns. **`reader.shapeSchema(_:)`** gives the JSON
-  Schema for a shape's export.
+  Schema for a shape's export, and **`reader.verify()`** checks the whole file and reports what it found as JSON.
 - **Keys, passwords and unlock tokens go in `OpenOptions`** (`key`, `password`, `unlockToken`), never in JSON; `now` and
   `accessState` are the open-time options. Open from a path (`init(path:options:)`) or from bytes
   (`init(data:options:)`).
@@ -8735,5 +8735,10 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
 - **Close a reader when you are done.** `close()` is safe to call more than once, and `deinit` frees a reader that is
   dropped without it.
 
-Locks and unlocking, stored files, publisher verification, and the shared conformance suite (which decodes the query's
-Arrow stream into typed values) come in the next reading slice.
+- **Proved against the shared conformance suite.** The package reads exactly what the other libraries read: the
+  suite's `plain`, `query` and `encrypted` levels pass in full through it, and the `shared` level's data reads too. The
+  suite compares decoded cell values, so the tests decode the Arrow IPC with a small reader kept to the test target
+  only (the package itself depends on no Arrow library — see [swift/README.md](../swift/README.md)).
+
+Locks and unlocking, stored files, masked columns, publisher verification, and the rest of the `shared`, `files`,
+`signed` and `merged` conformance levels come in the next reading slice.

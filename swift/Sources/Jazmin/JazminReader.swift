@@ -154,6 +154,18 @@ public final class JazminReader {
         return takeBytes(&buffer)
     }
 
+    /// Checks the whole file and reports what it found, as JSON text (`{"checkedBy", "sections", ...}`; the shape is
+    /// documented in the C header and spec 6.9). Throws ``JazminError`` with ``JazminError/Kind/validation`` when the
+    /// file does not hold together.
+    public func verify() throws -> String {
+        let reader = try live()
+        var buffer = jazmin_buffer()
+        var error: OpaquePointer?
+        let status = jazmin_verify(reader, &buffer, &error)
+        guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+        return takeString(&buffer)
+    }
+
     /// A JSON Schema (draft 2020-12) for the JSON `export` gives for `shape` over the first table. No row is read.
     public func shapeSchema(_ shape: String) throws -> String {
         let reader = try live()
