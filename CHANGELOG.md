@@ -129,9 +129,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   grants; `locks`; `package`). Keys, passwords and unlock tokens in grants and locks are passed to the C interface as
   named secrets, never in the options JSON (the binding manages a `jazmin_secrets` set for you). New option types:
   `AppendOptions`, `UpdateOptions`, `TableChange`, `AccessOptions`, `Grant`, `GrantEdit`, `Access`, `LockSpec`,
-  `Mask`. With these the binding passes the append-and-update part of the suite's **`sequences`** level (112 checks:
-  grants, limits, masks, stored files and files-with-a-key); change files (`writeChanges`/`applyChanges`) and the
-  one-writer concurrency cases are the next slice. **No format or crypto change.**
+  `Mask`. **Change files and one-writer concurrency** complete the surface: `JazminReader.writeChanges(_:)` makes a
+  change file with the reader's key (spec 7.9) and `JazminWriter.applyChanges(path:change:…)` applies it for the owner
+  (with a `dryRun`), reporting what was updated, added, deleted, held back as conflicts, or refused; a column may be
+  masked from the start (`JazminColumn.mask`). With these the binding passes the suite's **`sequences`** level in full
+  (663 checks: appends, updates, change files, conflicts and refusals, one writer at a time) and every other level,
+  with **0 deferred** across the whole suite. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

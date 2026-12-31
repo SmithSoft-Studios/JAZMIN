@@ -39,8 +39,8 @@ public struct TableSpec: Sendable {
         self.sortedBy = sortedBy
     }
 
-    func json() -> [String: Any] {
-        var object: [String: Any] = ["columns": columns.map { $0.json() }]
+    func json() throws -> [String: Any] {
+        var object: [String: Any] = ["columns": try columns.map { try $0.json() }]
         if let name { object["name"] = name }
         if let sortedBy { object["sortedBy"] = sortedBy.map { $0.json() } }
         return object
@@ -114,9 +114,9 @@ public struct CreateOptions: Sendable {
     func optionsJSON(_ secrets: SecretCollector) throws -> String? {
         var object: [String: Any] = [:]
         if let tables {
-            object["tables"] = tables.map { $0.json() }
+            object["tables"] = try tables.map { try $0.json() }
         } else {
-            object["columns"] = columns.map { $0.json() }
+            object["columns"] = try columns.map { try $0.json() }
             if let sortedBy { object["sortedBy"] = sortedBy.map { $0.json() } }
         }
         if let metadata { object["metadata"] = metadata.mapValues { $0.foundationObject() } }

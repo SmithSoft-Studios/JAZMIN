@@ -137,17 +137,18 @@ public struct LockSpec: Sendable {
 /// `["column": "name"]`); `rows` is a filter (as JSON text) for the rows the mask applies to.
 public struct Mask: Sendable {
     public var lock: String
-    public var show: JazminValue
+    public var show: JazminValue?
     public var rows: String?
 
-    public init(lock: String, show: JazminValue, rows: String? = nil) {
+    public init(lock: String, show: JazminValue? = nil, rows: String? = nil) {
         self.lock = lock
         self.show = show
         self.rows = rows
     }
 
     func json() throws -> [String: Any] {
-        var object: [String: Any] = ["lock": lock, "show": show.foundationObject()]
+        var object: [String: Any] = ["lock": lock]
+        if let show { object["show"] = show.foundationObject() }
         if let rows { object["rows"] = try JSONSerialization.jsonObject(with: Data(rows.utf8)) }
         return object
     }

@@ -11,9 +11,9 @@ carrying a prebuilt XCFramework for Apple platforms, in its own repository — i
 > stream), `count`, `describe`, `export`/`exportCSV`, `row`/`rows`, `readFile`/`openFile` (stored files), `verify`,
 > `unlock` and `shapeSchema` — passing **every reading level the shared conformance suite has** (`plain`, `query`,
 > `encrypted`, `shared`, `merged`, `files`, `signed`) in full; and writes — `JazminWriter.create`/`append`/`update`
-> (rows as Arrow IPC bytes) / `file` / `finish`, including **shared files** (access keys, grants, locks) — passing
-> the **`write`** level in full and the append/update part of **`sequences`** (112 checks). Change files and the
-> one-writer concurrency cases come next, then CSV-vector writing, then packaging.
+> (rows as Arrow IPC bytes) / `file` / `finish`, **shared files** (access keys, grants, locks), and **change files**
+> (`JazminReader.writeChanges` / `JazminWriter.applyChanges`) — passing the **`write`** and **`sequences`** levels in
+> full and every other level, **0 deferred** across the whole suite. CSV-vector writing comes next, then packaging.
 
 ## Building and testing from a checkout
 

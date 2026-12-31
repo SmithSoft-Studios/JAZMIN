@@ -126,10 +126,11 @@ suite's **`write`** level in full (118 checks). **Step 2g, appends/updates and s
 and `update` add rows and rewrite with changes (delete, masks, grants/revoke, locks, package); `CreateOptions` also
 writes shared files (`access`/`locks`/`package`), with grant keys and lock passwords passed as named secrets (a
 `jazmin_secrets` set the binding manages) — option types `AppendOptions`, `UpdateOptions`, `TableChange`,
-`AccessOptions`, `Grant`, `GrantEdit`, `Access`, `LockSpec`, `Mask`. The package now passes the append/update part of
-the **`sequences`** level (112 checks across grants/limits/masks/files/files-with-a-key); **next: change files
-(`writeChanges`/`applyChanges`) and the one-writer concurrency cases**, then CSV-vector writing, then the files it
-writes read back by JavaScript and .NET in CI, then packaging. `.github/workflows/swift.yml` builds the C library on
+`AccessOptions`, `Grant`, `GrantEdit`, `Access`, `LockSpec`, `Mask`. **Change files and one-writer concurrency**
+(`JazminReader.writeChanges`, `JazminWriter.applyChanges` with `dryRun`, `JazminColumn.mask`) complete the write
+surface: the package passes the **`sequences`** level in full (663 checks) and **every level with 0 deferred**.
+**Next: CSV-vector writing**, then the files it writes read back by JavaScript and .NET in CI, then packaging.
+`.github/workflows/swift.yml` builds the C library on
 a macOS runner, gives the
 dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and
 fixtures, like every other binding; the published package (a binary XCFramework in its own repository, decisions 1–2)
