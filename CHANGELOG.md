@@ -69,6 +69,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   platform-neutral part also builds and tests on Linux in the official Swift container (`swift/README.md`). Reading a
   file's rows, then writing, follow in later slices; the published package (a binary XCFramework, in its own repository)
   is a release-time matter. **New binding over the existing C interface — no format or crypto change.**
+- **Swift: reading (`#571`, step 2, work in progress).** The binding now reads: `JazminReader` opens a file from a path
+  or bytes with `OpenOptions` (key, password, unlock token, `now`, access state), and gives `query` (rows as an Arrow
+  IPC stream through a `JazminStream`, read a piece at a time or whole), `count`, `describe` (the file's JSON, for
+  `.file`/`.files`/`.locks`/`.masked`/`.access`/`.package`/`.shapes`), `exportCSV` (CSV text), `export` (a shape to
+  JSON or XML text), `row`/`rows` (a stored row, or a window of live rows, as Arrow IPC) and `shapeSchema`. A typed
+  `Query` mirrors the query every library takes (`filter`, `select`, `offset`, `limit`, `reverse`, masked-merge,
+  reveal). Errors throw a typed `JazminError`. Read against the published interop fixtures (plain, key and password
+  files), with [USER-GUIDE §33](docs/USER-GUIDE.md) as the guide. Decoding the query's Arrow stream into typed values
+  and the shared conformance suite come in the next slice. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

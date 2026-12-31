@@ -8686,3 +8686,54 @@ shared conformance suite — plain, query, encrypted, shared, merged, files and 
 vectors, key rotation and compaction — proved the same way as the other bindings, and clean under AddressSanitizer and
 UndefinedBehaviorSanitizer. For interop, CI has the C++ binding write a file and the JavaScript and .NET libraries —
 each its own native implementation of the format — read it back and check its rows.
+
+## 33. Swift: reading
+
+The repository has a Swift package, [swift/](../swift/README.md), that reads JAZMIN files by calling the C library of
+section 28. Swift imports the C interface directly — no FFI shim — so it reads what the C interface reads, and reads
+exactly the files JavaScript, .NET, Python, C, Java and Go read.
+
+> **Work in progress.** This is reading; writing and packaging follow. The package is the development one in this
+> repository, built against the C library here (`swift test` with `-Xlinker -L…` naming the built library, or the
+> Docker loop in [swift/README.md](../swift/README.md)). The published package — a binary XCFramework for Apple
+> platforms, in its own repository — is a release-time matter.
+
+```swift
+import Jazmin
+
+let reader = try JazminReader(path: "people.jzm", options: OpenOptions(key: "jzk1-..."))
+defer { reader.close() }
+
+let file = try reader.describe()                                   // the file's JSON: tables, columns, row counts
+let za = try reader.count(filter: #"{"country": "ZA"}"#)           // how many rows a filter selects
+let json = try reader.export(shape: #"{"$rows": {"id": "id", "name": "name"}, "$limit": 10}"#)   // JSON text
+
+let stream = try reader.query(Query(filter: #"{"country": "ZA"}"#, select: ["id", "name"]))
+let ipc = try stream.readAll()                                     // the rows as an Arrow IPC stream, for an Arrow library
+
+let csv = try reader.exportCSV().readAll()                         // the rows as CSV text, no Arrow library needed
+```
+
+- **Rows come as an Arrow IPC stream.** `reader.query(_:table:)` returns a ``JazminStream``; read it a piece at a time
+  with `next()`, or whole with `readAll()`, and hand the bytes to an Arrow library. For rows without an Arrow library,
+  `export(table:shape:options:)` gives them as JSON or XML text in the shape you ask for (section 21), and
+  `exportCSV(table:query:options:)` gives CSV text as a stream.
+- **The `Query` value** sets what a query reads: `filter` (the filters of section 8, as JSON text), `select`, `offset`,
+  `limit` and `reverse`. For a masked column (section 15.7), `maskedMerge` gives it as one column, as viewers show it,
+  and `reveal` keeps what the mask shows when the lock is open.
+- **`reader.row(at:table:)`** reads one row by its **stored** index as a one-row Arrow IPC stream, and errors on a
+  deleted or out-of-range row; **`reader.rows(start:count:table:)`** reads a window of **live** rows by position.
+- **`reader.describe(_:)`** returns the file's JSON for `.file` (the default), `.files`, `.locks`, `.masked`,
+  `.access`, `.package` or `.shapes` — the same JSON every binding returns. **`reader.shapeSchema(_:)`** gives the JSON
+  Schema for a shape's export.
+- **Keys, passwords and unlock tokens go in `OpenOptions`** (`key`, `password`, `unlockToken`), never in JSON; `now` and
+  `accessState` are the open-time options. Open from a path (`init(path:options:)`) or from bytes
+  (`init(data:options:)`).
+- **Errors are typed.** A call throws a ``JazminError`` whose `kind` is the C status (`.format`, `.key`,
+  `.unlockRequired`, `.accessExpired`, `.fileLocked`, `.validation`, `.unsupported`, `.io`, `.internal`), with
+  `isKeyError` for the key/lock/expiry kinds; a call on a closed reader throws `.closed`.
+- **Close a reader when you are done.** `close()` is safe to call more than once, and `deinit` frees a reader that is
+  dropped without it.
+
+Locks and unlocking, stored files, publisher verification, and the shared conformance suite (which decodes the query's
+Arrow stream into typed values) come in the next reading slice.

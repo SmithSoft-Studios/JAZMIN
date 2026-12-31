@@ -17,6 +17,9 @@ public struct JazminError: Error, CustomStringConvertible, Sendable {
         public static let unsupported = Kind(rawValue: Int32(JAZMIN_UNSUPPORTED))
         public static let io = Kind(rawValue: Int32(JAZMIN_IO))
         public static let `internal` = Kind(rawValue: Int32(JAZMIN_INTERNAL))
+        /// A call made on a reader (or other handle) that was already closed. The binding's own status, not the C
+        /// library's; it has no C equivalent.
+        public static let closed = Kind(rawValue: -1)
     }
 
     /// The kind of error.
