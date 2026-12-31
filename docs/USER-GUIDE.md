@@ -8779,4 +8779,34 @@ let written = try writer.finish()                   // writes the file; written[
   or fields as `children`. `JazminValue` is the JSON a file's metadata holds.
 - **Proved against the suite's `write` level** (118 checks: every type, nested columns, column and sort order,
   metadata and indexes, many tables, stored files, encryption, and the cases a writer must refuse), read back through
-  the reader. Appends and updates (`sequences`) and CSV-vector writing come next.
+  the reader.
+
+### Appends, updates and shared files
+
+```swift
+// Add rows after the file's last version
+let appender = try JazminWriter.append(path: "people.jzm")
+try appender.rows(moreRows)
+try appender.finish()
+
+// Write it again with changes: delete some rows, grant an access key
+var change = UpdateOptions()
+change.tables = ["": TableChange(delete: #"{"country": "ZZ"}"#)]
+change.grants = [Grant(key: "jzk1-...", rows: .names(["ZA"]))]
+let updater = try JazminWriter.update(path: "people.jzm", options: change)
+try updater.finish()
+```
+
+- **`JazminWriter.append(path:options:)`** adds rows (and stored files) after the last version; **`update(path:options:)`**
+  writes the file again with changes — delete a filter's rows, set or take away a `Mask`, grant (`Grant`) or revoke
+  access keys, change `LockSpec`s and the document's settings. Both hold the file's lock until `finish()`.
+- **Shared files** (spec 6.9): `CreateOptions.access` (an `AccessOptions` with `partitionBy`, `columnGroups` and
+  `grants`), `CreateOptions.locks`, and `CreateOptions.package` write a file that access keys read in part. A `Grant`
+  carries the access key, what it may see (`Access.all` or `.names`) of rows, columns and files, an expiry, and what
+  it may edit (`GrantEdit`).
+- **Keys never go in the options JSON.** A grant's key, a lock's password and unlock tokens are handed to the C
+  interface as named secrets; the binding manages that set for you — you just put the real key or password in the
+  `Grant`/`LockSpec`.
+- **Proved against the suite's `sequences` level** for appends and updates (112 checks: grants, limits, masks, stored
+  files, files with a key). Change files (`writeChanges`/`applyChanges`) and the one-writer concurrency cases come
+  next, then CSV-vector writing.

@@ -84,12 +84,19 @@ public struct CreateOptions: Sendable {
     public var chunkRows: Int?
     public var codec: String?
     public var kdfIterations: Int?
+    /// Makes this a shared file with access keys (spec 6.9); `key` is then its owner key.
+    public var access: AccessOptions?
+    /// Locks over stored files and masked columns (spec 6.8.1).
+    public var locks: [LockSpec]?
+    /// The document's settings (`package`), as JSON.
+    public var package: JazminValue?
     public var key: String?
     public var password: String?
 
     public init(columns: [JazminColumn] = [], sortedBy: [SortKey]? = nil, tables: [TableSpec]? = nil,
                 metadata: [String: JazminValue]? = nil, chunkRows: Int? = nil, codec: String? = nil,
-                kdfIterations: Int? = nil, key: String? = nil, password: String? = nil) {
+                kdfIterations: Int? = nil, access: AccessOptions? = nil, locks: [LockSpec]? = nil,
+                package: JazminValue? = nil, key: String? = nil, password: String? = nil) {
         self.columns = columns
         self.sortedBy = sortedBy
         self.tables = tables
@@ -97,11 +104,14 @@ public struct CreateOptions: Sendable {
         self.chunkRows = chunkRows
         self.codec = codec
         self.kdfIterations = kdfIterations
+        self.access = access
+        self.locks = locks
+        self.package = package
         self.key = key
         self.password = password
     }
 
-    func optionsJSON() throws -> String? {
+    func optionsJSON(_ secrets: SecretCollector) throws -> String? {
         var object: [String: Any] = [:]
         if let tables {
             object["tables"] = tables.map { $0.json() }
@@ -113,9 +123,137 @@ public struct CreateOptions: Sendable {
         if let chunkRows { object["chunkRows"] = chunkRows }
         if let codec { object["codec"] = codec }
         if let kdfIterations { object["kdfIterations"] = kdfIterations }
-        guard !object.isEmpty else { return nil }
-        let data = try JSONSerialization.data(withJSONObject: object)
-        return String(decoding: data, as: UTF8.self)
+        if let access { object["access"] = access.json(secrets) }
+        if let locks { object["locks"] = locks.map { $0.json(secrets) } }
+        if let package { object["package"] = package.foundationObject() }
+        return try optionsJSONText(object)
+    }
+}
+
+/// What an append adds (spec 11.1): rows (given with the writer's `rows`), stored files (`file`), and the file-wide
+/// options here. In a shared file, `grants` grant more access keys.
+public struct AppendOptions: Sendable {
+    public var table: String?
+    public var keyColumns: [String]?
+    /// A filter (as JSON text) for rows to delete.
+    public var delete: String?
+    public var metadata: [String: JazminValue]?
+    public var removeFiles: [String]?
+    public var grants: [Grant]?
+    public var codec: String?
+    public var chunkRows: Int?
+    /// The append's time in milliseconds since 1970 (for a reproducible file).
+    public var now: Date?
+    public var key: String?
+    public var password: String?
+
+    public init(table: String? = nil, keyColumns: [String]? = nil, delete: String? = nil,
+                metadata: [String: JazminValue]? = nil, removeFiles: [String]? = nil, grants: [Grant]? = nil,
+                codec: String? = nil, chunkRows: Int? = nil, now: Date? = nil, key: String? = nil, password: String? = nil) {
+        self.table = table
+        self.keyColumns = keyColumns
+        self.delete = delete
+        self.metadata = metadata
+        self.removeFiles = removeFiles
+        self.grants = grants
+        self.codec = codec
+        self.chunkRows = chunkRows
+        self.now = now
+        self.key = key
+        self.password = password
+    }
+
+    func optionsJSON(_ secrets: SecretCollector) throws -> String? {
+        var object: [String: Any] = [:]
+        if let table { object["table"] = table }
+        if let keyColumns { object["keyColumns"] = keyColumns }
+        if let delete { object["delete"] = try JSONSerialization.jsonObject(with: Data(delete.utf8)) }
+        if let metadata { object["metadata"] = metadata.mapValues { $0.foundationObject() } }
+        if let removeFiles { object["removeFiles"] = removeFiles }
+        if let grants { object["grants"] = grants.map { $0.json(secrets) } }
+        if let codec { object["codec"] = codec }
+        if let chunkRows { object["chunkRows"] = chunkRows }
+        if let now { object["now"] = Int64(now.timeIntervalSince1970 * 1000) }
+        return try optionsJSONText(object)
+    }
+}
+
+/// The changes to one table in an update (spec 11.1): rows to delete, masks to set or take away.
+public struct TableChange: Sendable {
+    /// A filter (as JSON text) for rows to delete.
+    public var delete: String?
+    /// Masks by column; a nil value takes the mask away.
+    public var masks: [String: Mask?]?
+
+    public init(delete: String? = nil, masks: [String: Mask?]? = nil) {
+        self.delete = delete
+        self.masks = masks
+    }
+
+    func json() throws -> [String: Any] {
+        var object: [String: Any] = [:]
+        if let delete { object["delete"] = try JSONSerialization.jsonObject(with: Data(delete.utf8)) }
+        if let masks {
+            var out: [String: Any] = [:]
+            for (column, mask) in masks { out[column] = try mask?.json() ?? NSNull() }
+            object["masks"] = out
+        }
+        return object
+    }
+}
+
+/// What an update writes anew (spec 11.1): per-table changes, grants and revocations, locks, the document's settings,
+/// and rows (given with the writer's `rows`). `revoke` lists the access keys to revoke (passed as named secrets).
+public struct UpdateOptions: Sendable {
+    public var tables: [String: TableChange]?
+    public var metadata: [String: JazminValue]?
+    public var removeFiles: [String]?
+    public var grants: [Grant]?
+    public var revoke: [String]?
+    public var locks: [LockSpec]?
+    public var removeLocks: [String]?
+    /// The document's settings (`package`), as JSON.
+    public var package: JazminValue?
+    public var codec: String?
+    public var now: Date?
+    public var key: String?
+    public var password: String?
+
+    public init(tables: [String: TableChange]? = nil, metadata: [String: JazminValue]? = nil,
+                removeFiles: [String]? = nil, grants: [Grant]? = nil, revoke: [String]? = nil,
+                locks: [LockSpec]? = nil, removeLocks: [String]? = nil, package: JazminValue? = nil,
+                codec: String? = nil, now: Date? = nil, key: String? = nil, password: String? = nil) {
+        self.tables = tables
+        self.metadata = metadata
+        self.removeFiles = removeFiles
+        self.grants = grants
+        self.revoke = revoke
+        self.locks = locks
+        self.removeLocks = removeLocks
+        self.package = package
+        self.codec = codec
+        self.now = now
+        self.key = key
+        self.password = password
+    }
+
+    func optionsJSON(_ secrets: SecretCollector) throws -> String? {
+        var object: [String: Any] = [:]
+        if let tables {
+            var out: [String: Any] = [:]
+            for (name, change) in tables { out[name] = try change.json() }
+            object["tables"] = out
+        }
+        if let metadata { object["metadata"] = metadata.mapValues { $0.foundationObject() } }
+        if let removeFiles { object["removeFiles"] = removeFiles }
+        if let grants { object["grants"] = grants.map { $0.json(secrets) } }
+        if let revoke { object["revoke"] = revoke.map { secrets.add($0) } }
+        if let locks { object["locks"] = locks.map { $0.json(secrets) } }
+        if let removeLocks { object["removeLocks"] = removeLocks }
+        if let package { object["package"] = package.foundationObject() }
+        if let codec { object["codec"] = codec }
+        if let now { object["now"] = Int64(now.timeIntervalSince1970 * 1000) }
+        return try optionsJSONText(object)
     }
 }
 
@@ -159,14 +297,45 @@ public final class JazminWriter {
 
     /// Begins a new file at `path`. The file appears only once ``finish()`` is called.
     public static func create(path: String, options: CreateOptions) throws -> JazminWriter {
-        let optionsJSON = try options.optionsJSON()
-        var writer: OpaquePointer?
-        var error: OpaquePointer?
-        let status = try withCStrings([path, options.key, options.password, optionsJSON]) { c in
-            jazmin_create(c[0], c[1], c[2], nil, c[3], &writer, &error)
+        let secrets = SecretCollector()
+        let optionsJSON = try options.optionsJSON(secrets)
+        return try open(jazmin_create, path: path, key: options.key, password: options.password,
+                        optionsJSON: optionsJSON, secrets: secrets)
+    }
+
+    /// Begins an append to the file at `path` (spec 11.1): rows added after its last version. Give the rows with
+    /// ``rows(_:table:how:)``, then ``finish()``. The file's lock is held until `finish` (or the writer is given up).
+    public static func append(path: String, options: AppendOptions = AppendOptions()) throws -> JazminWriter {
+        let secrets = SecretCollector()
+        let optionsJSON = try options.optionsJSON(secrets)
+        return try open(jazmin_append, path: path, key: options.key, password: options.password,
+                        optionsJSON: optionsJSON, secrets: secrets)
+    }
+
+    /// Begins an update of the file at `path` (spec 11.1): the file written again, with changes. The file's lock is
+    /// held until ``finish()`` (or the writer is given up).
+    public static func update(path: String, options: UpdateOptions = UpdateOptions()) throws -> JazminWriter {
+        let secrets = SecretCollector()
+        let optionsJSON = try options.optionsJSON(secrets)
+        return try open(jazmin_update, path: path, key: options.key, password: options.password,
+                        optionsJSON: optionsJSON, secrets: secrets)
+    }
+
+    /// Shared by create/append/update: builds the secrets set and opens a writer through the given C entry.
+    private static func open(
+        _ entry: (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, OpaquePointer?,
+                  UnsafePointer<CChar>?, UnsafeMutablePointer<OpaquePointer?>?, UnsafeMutablePointer<OpaquePointer?>?) -> jazmin_status,
+        path: String, key: String?, password: String?, optionsJSON: String?, secrets: SecretCollector
+    ) throws -> JazminWriter {
+        try withSecrets(secrets) { secretsPtr in
+            var writer: OpaquePointer?
+            var error: OpaquePointer?
+            let status = try withCStrings([path, key, password, optionsJSON]) { c in
+                entry(c[0], c[1], c[2], secretsPtr, c[3], &writer, &error)
+            }
+            guard status == Int32(JAZMIN_OK), let writer else { throw JazminError.take(status: status, error: error) }
+            return JazminWriter(writer)
         }
-        guard status == Int32(JAZMIN_OK), let writer else { throw JazminError.take(status: status, error: error) }
-        return JazminWriter(writer)
     }
 
     /// Adds a piece of an Arrow IPC stream of rows for a table (`nil` for the first or only table). A whole stream may
@@ -229,5 +398,15 @@ public extension Jazmin {
     /// Begins a new file at `path`; see ``JazminWriter/create(path:options:)``.
     static func create(path: String, options: CreateOptions) throws -> JazminWriter {
         try JazminWriter.create(path: path, options: options)
+    }
+
+    /// Begins an append to the file at `path`; see ``JazminWriter/append(path:options:)``.
+    static func append(path: String, options: AppendOptions = AppendOptions()) throws -> JazminWriter {
+        try JazminWriter.append(path: path, options: options)
+    }
+
+    /// Begins an update of the file at `path`; see ``JazminWriter/update(path:options:)``.
+    static func update(path: String, options: UpdateOptions = UpdateOptions()) throws -> JazminWriter {
+        try JazminWriter.update(path: path, options: options)
     }
 }

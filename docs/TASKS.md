@@ -121,10 +121,16 @@ the suite has** (`plain`, `query`, `encrypted`, `shared`, `merged`, `files`, `si
 test roots). **Step 2f, writing:** `JazminWriter.create`/`rows`/`file`/`finish` writes a new file, rows given as the
 bytes of an Arrow IPC stream (the package depends on no Arrow library; a test-only Arrow IPC *writer*, the mirror of
 the reader, encodes the suite's values and is held against the reader by a round-trip test); options are Swift structs
-(`CreateOptions`, `JazminColumn`, `TableSpec`, `SortKey`, `FileSpec`, `JazminValue`). The package now passes the
-suite's **`write`** level in full (118 checks). **Next: appends/updates (`sequences`) and CSV-vector writing**, then
-the files it writes read back by the JavaScript and .NET libraries in CI, then packaging.
-`.github/workflows/swift.yml` builds the C library on a macOS runner, gives the
+(`CreateOptions`, `JazminColumn`, `TableSpec`, `SortKey`, `FileSpec`, `JazminValue`). The package passes the
+suite's **`write`** level in full (118 checks). **Step 2g, appends/updates and shared files:** `JazminWriter.append`
+and `update` add rows and rewrite with changes (delete, masks, grants/revoke, locks, package); `CreateOptions` also
+writes shared files (`access`/`locks`/`package`), with grant keys and lock passwords passed as named secrets (a
+`jazmin_secrets` set the binding manages) — option types `AppendOptions`, `UpdateOptions`, `TableChange`,
+`AccessOptions`, `Grant`, `GrantEdit`, `Access`, `LockSpec`, `Mask`. The package now passes the append/update part of
+the **`sequences`** level (112 checks across grants/limits/masks/files/files-with-a-key); **next: change files
+(`writeChanges`/`applyChanges`) and the one-writer concurrency cases**, then CSV-vector writing, then the files it
+writes read back by JavaScript and .NET in CI, then packaging. `.github/workflows/swift.yml` builds the C library on
+a macOS runner, gives the
 dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and
 fixtures, like every other binding; the published package (a binary XCFramework in its own repository, decisions 1–2)
 is a release-time matter. The platform-neutral bulk also builds and tests on Linux in the official Swift container
