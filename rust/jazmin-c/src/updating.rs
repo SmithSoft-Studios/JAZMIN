@@ -13,13 +13,14 @@ use crate::write::{Piece, RowsIn};
 use crate::{invalid, ProgressCb};
 
 const NAME: &str = "options_json";
-const KNOWN: [&str; 19] = [
+const KNOWN: [&str; 20] = [
     "tables",
     "addTables",
     "removeTables",
     "renameTables",
     "links",
     "metadata",
+    "note",
     "removeFiles",
     "package",
     "addShapes",
@@ -154,6 +155,10 @@ fn options(text: Option<&str>, secrets: Secrets) -> Result<(Update, Vec<Sets>), 
             "metadata" => match value {
                 Json::Object(_) => out.metadata = Some(value),
                 _ => return Err(wrong(NAME, "metadata", "a JSON object")),
+            },
+            "note" => match value {
+                Json::String(note) => out.note = (!note.is_empty()).then_some(note),
+                _ => return Err(wrong(NAME, "note", "a string (this version's note, spec 11.3)")),
             },
             "removeFiles" => out.remove_files = names("removeFiles", value, "stored paths")?,
             "package" => out.package = Some(shared::package(value)?),

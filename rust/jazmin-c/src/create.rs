@@ -10,11 +10,12 @@ use crate::shared::{self, items, Secrets};
 const NAME: &str = "options_json";
 
 /// The options there are.
-const KNOWN: [&str; 16] = [
+const KNOWN: [&str; 17] = [
     "columns",
     "tables",
     "sortedBy",
     "metadata",
+    "note",
     "links",
     "codec",
     "level",
@@ -218,6 +219,10 @@ pub fn create_options(key: Option<&str>, password: Option<&str>, secrets: Secret
             "metadata" => match value {
                 Json::Object(_) => out.metadata = Some(value),
                 _ => return Err(wrong(NAME, "metadata", "a JSON object")),
+            },
+            "note" => match value {
+                Json::String(note) => out.note = (!note.is_empty()).then_some(note),
+                _ => return Err(wrong(NAME, "note", "a string (this version's note, spec 11.3)")),
             },
             "links" => out.links = Some(Link::list_from_json(&value)?),
             "codec" => {

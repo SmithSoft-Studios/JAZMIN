@@ -63,7 +63,7 @@ pub fn open_options(key: Option<&str>, password: Option<&str>, unlock_token: Opt
         unlock_token: unlock_token.map(str::to_owned),
         ..OpenOptions::default()
     };
-    for (member, value) in members(NAME, options, &["now", "accessState"])? {
+    for (member, value) in members(NAME, options, &["now", "accessState", "asOf"])? {
         match (member.as_str(), value) {
             ("now", value) => {
                 let now = match value {
@@ -71,6 +71,10 @@ pub fn open_options(key: Option<&str>, password: Option<&str>, unlock_token: Opt
                     _ => None,
                 };
                 out.now = Some(now.ok_or_else(|| wrong(NAME, "now", "a whole number of milliseconds since 1970"))?);
+            }
+            // Open the file as of an earlier version (spec 11.3): the version number from jazmin_versions.
+            ("asOf", Json::Number(text)) => {
+                out.as_of = Some(text.parse().map_err(|_| wrong(NAME, "asOf", "a version number: a whole number from 0"))?);
             }
             (_, Json::Bool(false)) => out.access_state = AccessState::Off,
             (_, Json::String(folder)) if !folder.is_empty() => out.access_state = AccessState::Directory(PathBuf::from(folder)),
