@@ -112,6 +112,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
   builds the C library with that feature. With this, the Swift package reads **every level the suite has** — `plain`,
   `query`, `encrypted`, `shared`, `merged`, `files` and `signed` — all in full. Writing is next. **No format or
   crypto change.**
+- **Swift: writing a new file and the `write` conformance level (`#571`, step 2f, work in progress).**
+  `JazminWriter.create(path:options:)` begins a new file; `rows(_:table:how:)` adds a table's rows as the bytes of an
+  Arrow IPC stream (the package depends on no Arrow library, so the caller's Arrow library makes them — the write side
+  of decision 7), `file(_:bytes:)` stores a file in the document, and `finish()` writes it (nothing is at the path
+  until then). Options are Swift structs — `CreateOptions`, `JazminColumn` (with `list`/`object` children),
+  `TableSpec`, `SortKey`, `FileSpec` — serialised to the JSON the C interface takes, and `JazminValue` carries a
+  file's metadata. With these the binding passes the suite's **`write`** level in full (118 checks: every type,
+  nested list and object columns, column and sort order, metadata and indexes, many tables, stored files, encryption
+  with a key or a password, and the cases a writer must refuse). Appends and updates (`sequences`), CSV-vector
+  writing, and the files read back by the JavaScript and .NET libraries in CI follow. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /
