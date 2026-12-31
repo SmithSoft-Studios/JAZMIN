@@ -67,7 +67,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Viewer / browser reader | ✅ | — | — | — | — | — |
 | Schema codegen — C#/TS (`--as cs\|ts`, J-8) | ✅ | — | — | — | — | — |
 | — Net-new, missing everywhere — | | | | | | |
-| File versions / "what changed" (#305) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| File versions / "what changed" (#305) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
 
 ## The gap program (parity first)
 
@@ -153,8 +153,9 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 - **File versions (#305 item 3):** `versions()` and open "as of" — the "what did the AI change?" feature.
   **Design approved (#675) and building** (`docs/design/versions.md`): two optional `Header` fields (`previous`,
   `note`), additive and backward-compatible, no crypto, no format-version bump. A per-row hash chain
-  (tamper-evidence) is scoped out and would be its own proposal. **Rust core done** (`Reader::versions()`,
-  `OpenOptions::as_of`); the JavaScript/.NET libraries, the other bindings, the CLI and conformance fixtures follow.
+  (tamper-evidence) is scoped out and would be its own proposal. **Rust core, JavaScript and .NET done**
+  (`versions()`, open as-of, a per-version `note`), with the first cross-language fixtures (`js-versioned.jzm`,
+  `dotnet-versioned.jzm`) read by all three; the other bindings, the CLI and a conformance level follow.
 
 ### Phase 4 — verified origin and the root key
 

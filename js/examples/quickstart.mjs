@@ -806,4 +806,18 @@ console.log('50.', cs50.includes('[JazminProperty("first_name")]'), '| C#', /pub
 reader50.close();
 // 50. true | C# true | TS true
 
+// 51. Versions: the history an append-only file keeps (USER-GUIDE 17.8). Each write/append/compact may carry a note;
+// versions() lists them newest-first, and { asOf } opens the file as of an earlier version. compact() collapses them.
+const file51 = path.join(dir, 'sales51.jzm');
+write(file51, [{ id: 1, amount: 10 }], { columns: [{ name: 'id', type: 'int', nullable: false }, { name: 'amount', type: 'int' }], note: 'Q1' });
+append(file51, { insert: [{ id: 2, amount: 20 }], note: 'Q2 added' });
+const reader51 = open(file51);
+const versions51 = reader51.versions();
+reader51.close();
+const atZero51 = open(file51, { asOf: 0 }); // the file as it was before the Q2 append
+const q1Rows51 = [...atZero51.rows()].length;
+atZero51.close();
+console.log('51.', versions51.map((v) => `${v.version}:${v.note}`), '| asOf 0 rows', q1Rows51);
+// 51. [ '1:Q2 added', '0:Q1' ] | asOf 0 rows 1
+
 fs.rmSync(dir, { recursive: true, force: true });

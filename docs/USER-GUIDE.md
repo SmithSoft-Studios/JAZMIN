@@ -3926,6 +3926,53 @@ more. The same trial found that an append of many rows costs about what an appen
 The file is an ordinary appended file: a batch can't be told from an `append()` with the same rows, and every 1.x
 release reads it. A batch is one append, so `autoCompact` and `appendCount` count it once.
 
+### 17.8 Versions: the history an append-only file keeps
+
+Because an append leaves the earlier versions' bytes in place (section 17), a file is its own history. **Version 0** is
+the full write; **version _k_** is the file after _k_ appends. Each write, append or compact may carry a `note`, and a
+reader can list every version and open the file **as of** an earlier one — seeing only what that version held.
+
+```js
+import { write, append, open } from '@smithsoft-studios/jazmin';
+
+write('sales.jzm', q1, { columns, note: 'Q1' });
+append('sales.jzm', { insert: q2, note: 'Q2 added' });
+
+const r = open('sales.jzm');
+r.versions();
+// [ { version: 1, writtenAt: 1735689600000, note: 'Q2 added', rows: [ { table: '', rows: 2000 } ] },
+//   { version: 0, writtenAt: 1735603200000, note: 'Q1',       rows: [ { table: '', rows: 1000 } ] } ]  (newest first)
+
+const q1Only = open('sales.jzm', { asOf: 0 }); // reads the 1,000 Q1 rows, as the file was before Q2
+```
+
+```csharp
+using Jazmin;
+
+JazminWriter.Create("sales.jzm", columns, new JazminWriteOptions { Note = "Q1" });   // ... write Q1 rows
+JazminFile.Append("sales.jzm", new JazminAppend { Insert = q2, Note = "Q2 added" });
+
+using var r = JazminReader.Open("sales.jzm");
+foreach (var v in r.Versions())                       // newest first: version 1 then 0
+    Console.WriteLine($"{v.Version}: {v.Note} ({v.Rows.Sum(t => t.Rows)} rows at {v.WrittenAt:d})");
+
+using var q1Only = JazminReader.Open("sales.jzm", new JazminReadOptions { AsOf = 0 });
+```
+
+Good to know:
+
+- **It works on every file ever written.** Files from formats 1.0 … 1.7.x carry no version link, so the reader finds
+  the earlier versions by the backward trailer scan (spec §11.2); they simply have no notes.
+- **`compact()` collapses the history** to a single version (the earlier versions' bytes, and their notes, are dropped).
+  Pass a `note` to label the compacted version.
+- **An access-controlled file lists versions only with the owner key** — each version's header is the owner's (spec
+  §7.6). A granted key still reads the file; it just can't enumerate its history.
+- `asOf` past the newest version, or negative, is a validation error. The version chain never crosses a compaction, so
+  within a file the versions are always `0 … s` with no gaps.
+
+The note and the version chain are two optional catalog fields (spec §11.3); they're additive, so older readers ignore
+them and open the file as before.
+
 ## 18. Time-limited access
 
 Give each access key its own access period, and choose per key how strictly it
