@@ -127,9 +127,11 @@ and `update` add rows and rewrite with changes (delete, masks, grants/revoke, lo
 writes shared files (`access`/`locks`/`package`), with grant keys and lock passwords passed as named secrets (a
 `jazmin_secrets` set the binding manages) — option types `AppendOptions`, `UpdateOptions`, `TableChange`,
 `AccessOptions`, `Grant`, `GrantEdit`, `Access`, `LockSpec`, `Mask`. **Change files and one-writer concurrency**
-(`JazminReader.writeChanges`, `JazminWriter.applyChanges` with `dryRun`, `JazminColumn.mask`) complete the write
-surface: the package passes the **`sequences`** level in full (663 checks) and **every level with 0 deferred**.
-**Next: CSV-vector writing**, then the files it writes read back by JavaScript and .NET in CI, then packaging.
+(`JazminReader.writeChanges`, `JazminWriter.applyChanges` with `dryRun`, `JazminColumn.mask`) and **CSV both ways**
+(`Jazmin.csvColumns`, `JazminWriter.csv`, plus the reader's `exportCSV`) complete the write surface: the package
+passes the **`sequences`** level in full (663 checks), the **CSV vectors** (279 reads, 29 writes), and **every level
+with 0 deferred**. The **Swift implementation is feature-complete**. **Next: the files it writes read back by
+JavaScript and .NET in CI, then packaging.**
 `.github/workflows/swift.yml` builds the C library on
 a macOS runner, gives the
 dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and

@@ -8831,4 +8831,21 @@ print(applied.updated, applied.conflicts.count, applied.refused.count)
   update sets or takes away.
 - **Proved against the suite's `sequences` level in full** (663 checks: appends, updates, change files, conflicts and
   refusals, and one writer at a time) — and every other level, with **0 deferred** across the whole suite.
-  CSV-vector writing comes next.
+
+### Reading CSV into a file
+
+```swift
+let csv = Array("id,name\n1,Ada\n2,Grace\n".utf8)
+let columns = try Jazmin.csvColumns(csv, inferTypes: true)   // work out the columns (comma by default)
+let writer = try JazminWriter.create(path: "people.jzm", options: CreateOptions(columns: columns))
+try writer.csv(csv)                                          // add the rows (whole, or in pieces with more: true)
+_ = try writer.finish()
+```
+
+- **`Jazmin.csvColumns(_:delimiter:inferTypes:)`** works out a CSV document's columns to pass to `create`; with
+  `inferTypes` the types come from the values, otherwise every column is text.
+- **`JazminWriter.csv(_:table:how:delimiter:more:)`** adds rows from CSV text, matched to the file's columns by name.
+  Give the whole document in one call, or stream it in pieces with `more: true` on every piece but the last.
+- Going the other way, `JazminReader.exportCSV(…)` writes a query's rows out as CSV.
+- **Proved against the suite's CSV vectors** (279 reads, 29 writes). The Swift binding is **feature-complete**; the
+  files it writes read back by the JavaScript and .NET libraries in CI, and packaging, remain.

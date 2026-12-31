@@ -351,6 +351,33 @@ public final class JazminWriter {
         guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
     }
 
+    /// Adds rows from CSV text (spec 10.2), the columns matched to the file's by name. A whole CSV document may be
+    /// given in one call, or cut across calls: pass `more: true` for every piece but the last. The file's columns must
+    /// already be set (at `create`, or inferred with ``Jazmin/csvColumns(_:delimiter:inferTypes:)``). `delimiter` is
+    /// one character (comma by default).
+    public func csv(_ data: [UInt8], table: String? = nil, how: How = .insert,
+                    delimiter: Character? = nil, more: Bool = false) throws {
+        let handle = try live()
+        var object: [String: Any] = [:]
+        if let delimiter { object["delimiter"] = String(delimiter) }
+        let optionsJSON = try optionsJSONText(object)
+        try withCStrings([table, how.rawValue, optionsJSON]) { c in
+            var error: OpaquePointer?
+            let status = data.withUnsafeBufferPointer { buffer in
+                jazmin_writer_csv(handle, c[0], c[1], buffer.baseAddress, buffer.count, c[2], &error)
+            }
+            guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+        }
+        // A final empty call marks the end of the CSV, flushing a last record with no trailing newline.
+        if !more {
+            var error: OpaquePointer?
+            let status = try withCStrings([table, how.rawValue, optionsJSON]) { c in
+                jazmin_writer_csv(handle, c[0], c[1], nil, 0, c[2], &error)
+            }
+            guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+        }
+    }
+
     /// Stores a file in the document, from bytes held in memory.
     public func file(_ spec: FileSpec, bytes: [UInt8]) throws {
         let handle = try live()
