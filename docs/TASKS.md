@@ -144,10 +144,14 @@ format or crypto change.**
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 
 **Parallel (agentic, no parity gate):** ~~**J-8** schema + codegen~~ ✅ done (JSON Schema on all six surfaces; codegen
-stays the JS CLI); **#305 item 3** file versions — **design PR open** (#675): `docs/design/versions.md` + normative
-text in `docs/rfc/draft-jazmin-format-03.md` §6.1/§11.2/§11.3 and the proto. Scope chosen by the owner (Option B):
-`versions()` + open "as of", backed by two optional `Header` fields (`previous`, `note`); **no implementation, no
-crypto, no format-version bump**; row-level tamper-evidence deliberately out of scope. Build only after approval.
+stays the JS CLI); **#305 item 3** file versions — **design approved (#675) and building.** Scope (Option B,
+`docs/design/versions.md`): `versions()` + open "as of", backed by two optional `Header` fields (`previous`, `note`);
+additive, no crypto, no format-version bump; row-level tamper-evidence out of scope. **Rust core built:**
+`Reader::versions()` (newest-first, `previous`-walk with the §11.2 backward-scan fallback so 1.0–1.7.x files still
+enumerate), `OpenOptions::as_of`, `Version`; the writer records `previous` on every append and `note` on
+create/append/compact; `tests/versions.rs` (incl. the released `*-appended.jzm` fixtures via the fallback scan) and
+`examples/versions.rs`. **Still to do:** the JavaScript and .NET libraries, the C/Python/Java/Go/Swift/C++ bindings,
+the CLI (`jazmin versions`, `--as-of`), cross-language conformance fixtures, and the USER-GUIDE/wiki/samples.
 **#670 native
 command-line tool** over the Rust core (`rust/jazmin-cli`, binary `jazmin`): design in `docs/design/cli.md`; the read
 surface is built (`inspect`, `schema`, `query`, `count`, `verify`, `check`, `keygen`; JSON out; secrets from

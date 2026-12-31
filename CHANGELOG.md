@@ -7,6 +7,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **First-class file versions (`#305` item 3, `#675`, work in progress — Rust core).** An append-only file already
+  holds its history (every append leaves the earlier versions' bytes in place), so the core now surfaces it. The
+  reader lists the versions newest first — `Reader::versions()` → each version's number (0 is the full write, *k*
+  after *k* appends), when it was written, its optional note and each table's live row count — and opens the file
+  **as of** an earlier version with `OpenOptions::as_of`, seeing only what that version held. The writer records the
+  version chain: a new optional `Header` field `previous` (the previous version's trailer offset) lets the reader
+  walk the versions in O(versions), and an optional `note` labels a version (on `create`, `append` or `compact`); a
+  compaction collapses the history to one version. The format change is **additive and needs no version bump** (two
+  optional, ignorable catalog fields, spec §11.3 / §12): old readers ignore them and still read new files, and new
+  readers enumerate every file written so far (1.0 … 1.7.x) by the backward trailer scan — the released
+  `*-appended.jzm` fixtures prove it. **No crypto change.** The JavaScript and .NET libraries, the other bindings,
+  the command-line tool (`jazmin versions`, `--as-of`) and cross-language conformance fixtures follow in later
+  slices. Design: `docs/design/versions.md`.
 - **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
   `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
   the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is
