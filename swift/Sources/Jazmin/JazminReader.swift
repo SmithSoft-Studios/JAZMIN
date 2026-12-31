@@ -62,6 +62,19 @@ public final class JazminReader {
 
     // MARK: Reading
 
+    /// Opens a lock for as long as the reader is open (spec 6.8.1, 7.6.8), with a password, an unlock token
+    /// (`jzf1-…`), or both, as the lock's kind in `describe(.locks)` asks. The stored files behind it can then be
+    /// read, and its masked columns become columns of their tables. Streams already open keep the columns they started
+    /// with.
+    public func unlock(_ lock: String, password: String? = nil, unlockToken: String? = nil) throws {
+        let reader = try live()
+        var error: OpaquePointer?
+        let status = try withCStrings([lock, password, unlockToken]) { c in
+            jazmin_unlock(reader, c[0], c[1], c[2], &error)
+        }
+        guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+    }
+
     /// What the file says about `what`, as JSON text (the shape is documented per `what` in the C header and spec).
     public func describe(_ what: DescribeWhat = .file) throws -> String {
         let reader = try live()

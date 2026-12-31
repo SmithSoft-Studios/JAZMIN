@@ -88,6 +88,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
   7:** Apache Arrow's own Swift library cannot stand in — the Arrow v27.0.0 implementation-status matrix leaves Swift's
   Timestamp, List and Struct cells blank, and JAZMIN uses all three — so the package keeps depending on no Arrow library
   and gives rows as raw Arrow IPC `Data`. **No format or crypto change.**
+- **Swift: locks, masked columns, and the `shared` and `merged` conformance levels (`#571`, step 2c, work in
+  progress).** `JazminReader.unlock(_:password:unlockToken:)` opens a lock (a password, an unlock token, or both) for
+  as long as the reader is open, so the stored files and masked columns behind it can be read. With it, and the
+  access/locks/masked `describe` views and a masked-column merge (`Query.maskedMerge`/`reveal`, read back with the new
+  `Jazmin.arrowColumns(_:)` for the merged column's name and type), the binding now passes the suite's **`shared`**
+  level in full (610 checks — the access-control views, partition and column-group visibility, locks opened and masked
+  columns read) and the **`merged`** level in full (73 checks). Stored-file reads (the `files` level) and publisher
+  verification (the `signed` level) follow. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

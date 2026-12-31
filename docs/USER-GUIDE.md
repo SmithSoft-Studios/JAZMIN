@@ -8720,7 +8720,10 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
   `exportCSV(table:query:options:)` gives CSV text as a stream.
 - **The `Query` value** sets what a query reads: `filter` (the filters of section 8, as JSON text), `select`, `offset`,
   `limit` and `reverse`. For a masked column (section 15.7), `maskedMerge` gives it as one column, as viewers show it,
-  and `reveal` keeps what the mask shows when the lock is open.
+  and `reveal` keeps what the mask shows when the lock is open. `Jazmin.arrowColumns(_:)` reads the columns an Arrow
+  IPC stream declares (name and type), which is how you learn a merged masked column's type.
+- **Open a lock with `reader.unlock(_:password:unlockToken:)`** (section 15.7) — it stays open for the life of the
+  reader, so the stored files and masked columns behind it can then be read.
 - **`reader.row(at:table:)`** reads one row by its **stored** index as a one-row Arrow IPC stream, and errors on a
   deleted or out-of-range row; **`reader.rows(start:count:table:)`** reads a window of **live** rows by position.
 - **`reader.describe(_:)`** returns the file's JSON for `.file` (the default), `.files`, `.locks`, `.masked`,
@@ -8736,9 +8739,9 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
   dropped without it.
 
 - **Proved against the shared conformance suite.** The package reads exactly what the other libraries read: the
-  suite's `plain`, `query` and `encrypted` levels pass in full through it, and the `shared` level's data reads too. The
-  suite compares decoded cell values, so the tests decode the Arrow IPC with a small reader kept to the test target
-  only (the package itself depends on no Arrow library — see [swift/README.md](../swift/README.md)).
+  suite's `plain`, `query`, `encrypted`, `shared` and `merged` levels all pass in full through it. The suite compares
+  decoded cell values, so the tests decode the Arrow IPC with a small reader kept to the test target only (the package
+  itself depends on no Arrow library — see [swift/README.md](../swift/README.md)).
 
-Locks and unlocking, stored files, masked columns, publisher verification, and the rest of the `shared`, `files`,
-`signed` and `merged` conformance levels come in the next reading slice.
+Reading stored files (the `files` level) and publisher verification (the `signed` level) come in the next slices,
+then writing.

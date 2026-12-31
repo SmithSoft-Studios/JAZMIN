@@ -100,16 +100,18 @@ newer core round-trips) and `JazminReader`'s open/close/`deinit` lifetime. **Ste
 from a path or bytes with `OpenOptions` (key/password/unlock-token/`now`/access-state) and gives `query` (rows as an
 Arrow IPC stream via `JazminStream`), `count`, `describe`, `exportCSV`, `export`, `row`/`rows`, `verify` and
 `shapeSchema`, with a typed `Query`; read against the published interop fixtures (plain/key/password), USER-GUIDE §33.
-**Step 2b, the shared conformance suite (reading):** the package now reads exactly what the other libraries read. The
-conformance suite's `plain`, `query` and `encrypted` levels pass **in full** through the package (`ConformanceTests`),
-and the `shared` level's data-reading cases pass too; its access-control views (`access`, `locks`, `masked`), export
-shapes and the one lock a case opens are recorded as deferred and wait for the next slice. Rows come back as Arrow IPC
-bytes and are decoded by a small, test-only Arrow IPC reader (`swift/Tests/JazminTests/ArrowIPC.swift`), scoped to the
-physical types JAZMIN writes — **decision 7**: Apache Arrow's Swift library does not read Timestamp, List or Struct
-(the Arrow v27.0.0 implementation-status matrix leaves those Swift cells blank, and JAZMIN uses all three), so it
-cannot stand in, and nothing of the reader ships in the package (rows stay raw Arrow IPC `Data`). Writing, then
-packaging, follow; the remaining reading (`files`, `signed`, `merged` — locks/unlock, masked columns, stored files,
-`verify-publisher`) is the next slice. `.github/workflows/swift.yml` builds the C library on a macOS runner, gives the
+**Step 2b, the shared conformance suite (reading):** the package now reads exactly what the other libraries read.
+Rows come back as Arrow IPC bytes and are decoded by a small, test-only Arrow IPC reader
+(`swift/Tests/JazminTests/ArrowIPC.swift`), scoped to the physical types JAZMIN writes — **decision 7**: Apache
+Arrow's Swift library does not read Timestamp, List or Struct (the Arrow v27.0.0 implementation-status matrix leaves
+those Swift cells blank, and JAZMIN uses all three), so it cannot stand in, and nothing of the reader ships in the
+package (rows stay raw Arrow IPC `Data`). **Step 2c, locks and masked columns:** `JazminReader.unlock` opens a lock
+(password, unlock token or both) for the life of the reader, and with the access/locks/masked `describe` views and a
+masked-column merge (`Query.maskedMerge`/`reveal` read back with `Jazmin.arrowColumns`) the package now passes the
+suite's `plain`, `query`, `encrypted`, **`shared`** (610 checks) and **`merged`** (73 checks) levels **in full**
+through `ConformanceTests`. Stored files (the `files` level: `JazminReader.readFile` and a file stream) and publisher
+verification (the `signed` level, which needs a test-roots build) are the next two slices, then writing, then
+packaging. `.github/workflows/swift.yml` builds the C library on a macOS runner, gives the
 dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and
 fixtures, like every other binding; the published package (a binary XCFramework in its own repository, decisions 1–2)
 is a release-time matter. The platform-neutral bulk also builds and tests on Linux in the official Swift container
