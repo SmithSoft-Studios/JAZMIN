@@ -7,24 +7,29 @@ import Foundation
 // Rust core, the C interface, Java, Go and the others run. Rows come back as Arrow IPC bytes and are decoded by the
 // test-only reader in ArrowIPC.swift, then read as the suite writes them (README, "Values").
 //
-// This step covers the reading operations the package can do now: open, count, describe, find/rows, get, verify and
-// read-all. The plain, query and encrypted levels pass in full. The shared level's data-reading cases pass too; its
-// access-control views (access, locks, masked), export shapes and the one lock a case opens wait for the next slice
-// (locks, masked columns, stored files, verify-publisher), and are recorded as deferred rather than run. An operation
-// the suite grows that is neither supported nor deferred fails the run, so nothing new slips through unnoticed.
+// This step covers reading: open, count, describe, find/rows, get, verify, read-all, the access-control views
+// (access, locks, masked), opening a lock (unlock) and reading a masked column as one column (merged). The plain,
+// query, encrypted, shared and merged levels pass in full. The files level's stored-file reads (files, actions,
+// read-file, package, export shapes) and the signed level's publisher checks (verify-publisher) wait for later
+// slices, and are recorded as deferred rather than run. An operation the suite grows that is neither supported nor
+// deferred fails the run, so nothing new slips through unnoticed.
 final class ConformanceTests: XCTestCase {
     // Operations this slice performs.
-    static let supported: Set<String> = ["open", "count", "describe", "find", "rows", "get", "verify", "read-all"]
+    static let supported: Set<String> = [
+        "open", "count", "describe", "find", "rows", "get", "verify", "read-all",
+        "access", "locks", "masked", "merged",
+    ]
     // Operations a later slice will perform; recorded as deferred here, not run.
     static let deferred: Set<String> = [
-        "send", "access", "locks", "masked", "shapes", "package", "files", "actions",
-        "shape", "merged", "read-file", "read-file-range", "verify-publisher",
+        "send", "shapes", "package", "files", "actions", "shape",
+        "read-file", "read-file-range", "verify-publisher",
     ]
 
     func testPlainLevel() throws { try runLevel("plain") }
     func testQueryLevel() throws { try runLevel("query") }
     func testEncryptedLevel() throws { try runLevel("encrypted") }
     func testSharedLevel() throws { try runLevel("shared") }
+    func testMergedLevel() throws { try runLevel("merged") }
 
     // MARK: - Running a level
 
@@ -42,8 +47,7 @@ final class ConformanceTests: XCTestCase {
                 let c = try resolve(rawCase)
                 let id = c.member("id")?.string ?? "?"
                 let op = c.member("do")?.member("op")?.string ?? "open"
-                let opensLock = (c.member("open")?.member("unlock")) != nil
-                if Self.deferred.contains(op) || opensLock {
+                if Self.deferred.contains(op) {
                     deferredCount += 1
                     continue
                 }
@@ -112,6 +116,13 @@ final class ConformanceTests: XCTestCase {
         }
         defer { reader.close() }
 
+        // Open each lock the case lists, after the reader is open (spec 7.6, 6.8.1).
+        for entry in c.member("open")?.member("unlock")?.array ?? [] {
+            try reader.unlock(entry.member("lock")?.string ?? "",
+                              password: entry.member("password")?.string,
+                              unlockToken: entry.member("unlockToken")?.string)
+        }
+
         switch op {
         case "open":
             return .object([])
@@ -143,9 +154,100 @@ final class ConformanceTests: XCTestCase {
             }
             _ = try reader.verify()
             return .object([])
+        case "locks":
+            return .object([("locks", try view(reader, .locks))])
+        case "access":
+            return .object([("access", try accessView(reader, table: name))])
+        case "masked":
+            let tableName = try resolvedTableName(reader, table: name)
+            let masked = (try view(reader, .masked)).array?.filter { $0.member("table")?.string == tableName } ?? []
+            let trimmed = masked.map { entry -> JSONValue in
+                guard case .object(let pairs) = entry else { return entry }
+                return .object(pairs.filter { $0.0 != "table" })
+            }
+            return .object([("masked", .array(trimmed))])
+        case "merged":
+            return .object([("merged", try merged(reader, doIt, table: name))])
         default:
             throw ConformanceError.unsupported(op)
         }
+    }
+
+    // MARK: - Masked columns as one column (spec 7.6.8)
+
+    private func merged(_ reader: JazminReader, _ doIt: JSONValue, table name: String?) throws -> JSONValue {
+        var q = query(doIt)
+        q.maskedMerge = true
+        if let reveal = doIt.member("reveal") {
+            switch reveal {
+            case .bool(true): q.reveal = .all
+            case .bool(false): q.reveal = .none
+            case .array(let items): q.reveal = .columns(items.compactMap { $0.string })
+            default: q.reveal = .all
+            }
+        }
+        let stream = try reader.query(q, table: name)
+        defer { stream.close() }
+        let bytes = try stream.readAll()
+        // The columns the stream declares (a masked column merged to one is a single column); decode each with its own
+        // type when the table has one, else as a flat column (a merged masked column comes back as text).
+        let specs = try JSONValue.parse(Jazmin.arrowColumns(bytes)).array ?? []
+        let tableCols = try tableColumns(reader, table: name)
+        var columns: [JSONValue] = []
+        var decodeCols: [String: JZColumn] = [:]
+        for spec in specs {
+            let specName = spec.member("name")?.string ?? ""
+            let specType = spec.member("type")?.string ?? "string"
+            columns.append(.object([("name", .string(specName)), ("type", .string(specType))]))
+            if let own = tableCols[specName], own.type == specType {
+                decodeCols[specName] = own
+            } else {
+                decodeCols[specName] = JZColumn(.object([("name", .string(specName)), ("type", .string(specType))]))
+            }
+        }
+        let (names, rows) = try decodeArrow(bytes)
+        let decoded = try rows.map { row -> JSONValue in
+            var pairs: [(String, JSONValue)] = []
+            for (i, nm) in names.enumerated() {
+                guard let col = decodeCols[nm] else { throw ConformanceError.decode("no column \(nm)") }
+                pairs.append((nm, try canonical(row[i], col)))
+            }
+            return .object(pairs)
+        }
+        return .object([("columns", .array(columns)), ("rows", .array(decoded))])
+    }
+
+    // MARK: - describe views (access, locks, masked)
+
+    private func view(_ reader: JazminReader, _ what: DescribeWhat) throws -> JSONValue {
+        let parsed = try JSONValue.parse(reader.describe(what))
+        if parsed.isNull { return .array([]) }
+        return parsed
+    }
+
+    /// The `access` view reshaped flat, as the suite compares it (spec 7.6.5): the file-wide members and the asked
+    /// table's members at one level, the partitions in name order.
+    private func accessView(_ reader: JazminReader, table name: String?) throws -> JSONValue {
+        let info = try JSONValue.parse(reader.describe(.access))
+        if info.isNull { return .null }
+        let tableName = try resolvedTableName(reader, table: name)
+        let ofTable = info.member("tables")?.array?.first { $0.member("table")?.string == tableName } ?? .object([])
+        var members: [(String, JSONValue)] = []
+        if case .object(let pairs) = info {
+            for (key, value) in pairs where key != "tables" {
+                members.append((key, key == "visiblePartitions" ? sortedStrings(value) : value))
+            }
+        }
+        if case .object(let pairs) = ofTable {
+            for (key, value) in pairs where key != "table" { members.append((key, value)) }
+        }
+        return .object(members)
+    }
+
+    private func resolvedTableName(_ reader: JazminReader, table name: String?) throws -> String {
+        if let name { return name }
+        let file = try JSONValue.parse(reader.describe(.file))
+        return file.member("tables")?.array?.first?.member("name")?.string ?? ""
     }
 
     // MARK: - Rows

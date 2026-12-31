@@ -15,4 +15,17 @@ public enum Jazmin {
     public static var abiVersion: UInt32 {
         jazmin_abi_version()
     }
+
+    /// The columns an Arrow IPC stream declares — `[{"name", "type", ...}]` as JSON text — read from its schema
+    /// without reading its rows. Useful when a query changes the columns, as a masked-column merge does
+    /// (``Query/maskedMerge``): the merged column's name and type come from here.
+    public static func arrowColumns(_ ipc: [UInt8]) throws -> String {
+        var buffer = jazmin_buffer()
+        var error: OpaquePointer?
+        let status = ipc.withUnsafeBufferPointer { bytes in
+            jazmin_arrow_columns(bytes.baseAddress, bytes.count, &buffer, &error)
+        }
+        guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+        return takeString(&buffer)
+    }
 }
