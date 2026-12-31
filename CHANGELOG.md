@@ -7,7 +7,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
-- **First-class file versions (`#305` item 3, `#675`, work in progress — Rust core, JavaScript and .NET).** An append-only file already
+- **First-class file versions (`#305` item 3, `#675`, work in progress — Rust core, JavaScript, .NET, C and Python).** An append-only file already
   holds its history (every append leaves the earlier versions' bytes in place), so the core now surfaces it. The
   reader lists the versions newest first — `Reader::versions()` → each version's number (0 is the full write, *k*
   after *k* appends), when it was written, its optional note and each table's live row count — and opens the file
@@ -21,8 +21,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
   open option, and a `note` on `write`/`append`/`compact`) and the .NET library (`reader.Versions()`,
   `JazminReadOptions.AsOf`, `Note`) now match the core, with the first cross-language fixtures — `js-versioned.jzm`
   and `dotnet-versioned.jzm`, each read by all three implementations against `spec/fixtures/versioned-expected.json`.
-  The other bindings, the command-line tool (`jazmin versions`, `--as-of`) and a cross-language conformance level
-  follow in later slices. Design: `docs/design/versions.md`.
+  The C binding (`jazmin_versions`, the `"asOf"` open option, and a `"note"` write option — its JSON built in the
+  core so the binding and the command-line tool agree) and the Python binding (`reader.versions()`,
+  `jazmin.open(..., as_of=k)`, and a `note=` on `write`/`append`/`compact`) now match them too. The remaining
+  bindings (Java, Go, Swift, C++), the command-line tool (`jazmin versions`, `--as-of`) and a cross-language
+  conformance level follow in later slices. Design: `docs/design/versions.md`.
 - **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
   `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
   the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is

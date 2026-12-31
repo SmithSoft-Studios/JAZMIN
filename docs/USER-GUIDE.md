@@ -7945,6 +7945,24 @@ done = jazmin.append("people.jzm",
   An append keeps the file's secrets, so it cannot take access back: a grant that opens less than the old one, expires
   earlier or has another unlock token is refused. `jazmin.update` narrows grants, revokes keys and replaces tokens.
 
+**The versions a file keeps** (since version 0.7.0). Every append leaves the earlier versions' bytes in place, so
+the file holds its history (spec 11.3, section 17.8). `note=` on `jazmin.write`, `jazmin.append` and `jazmin.compact`
+labels the version being written. `reader.versions()` lists them newest first — each a dict with `version` (0 is the
+full write, *k* the file after *k* appends), `written_at` (a timezone-aware `datetime`), `note` (or `None`) and
+`rows` (each table's live row count). `jazmin.open(path, as_of=k)` opens the file as it was at version *k*:
+
+```python
+jazmin.write("sales.jzm", columns=cols, rows=q1, note="Q1")
+jazmin.append("sales.jzm", insert=q2, note="Q2 added")
+with jazmin.open("sales.jzm") as reader:
+    for v in reader.versions():                 # newest first
+        print(v["version"], v["note"], sum(t["rows"] for t in v["rows"]))
+q1_only = jazmin.open("sales.jzm", as_of=0)      # the file before Q2 was appended
+```
+
+A version past the newest, or a negative one, is a `JazminValidationError`. A shared file's `versions()` needs the
+owner key. Files written before versions (format 1.0–1.7.x) still list their appends, found by scanning.
+
 ### 27.10 Change files
 
 Since version 0.3.0. A document whose package has `edit` (section 27.7) takes changes to its rows as change
@@ -8252,6 +8270,18 @@ jazmin_secrets_get(made, "ownerKey", &secret, &error);                /* and "ac
   secrets you give, which must be empty, and the answer has each one's name there, with the id of the key the grant
   had (`previous`), the new key's id, and the grant's label and expiry. `jazmin_secrets_get` reads one by name.
 - That set is the only record of the new keys: read them before you free it.
+
+**The versions a file keeps** (spec 11.3, section 17.8). `jazmin_versions(reader, &buffer, &error)` gives the
+file's versions as a JSON array, newest first — each `{"version", "writtenAt", "note", "rows": [{"table", "rows"}]}`,
+where `version` 0 is the full write and *k* the file after *k* appends, and `rows` is each table's live row count.
+Open an earlier version by passing `{"asOf": k}` as the `options_json` of `jazmin_open_path` / `jazmin_open_memory`;
+a version past the newest is refused. A `"note"` option on `jazmin_create`, `jazmin_append` and the compacting
+`jazmin_update` labels the version being written. For a shared file, `jazmin_versions` needs the owner key.
+
+```c
+jazmin_versions(reader, &versions, &error);                /* [{"version":1,"writtenAt":"...","note":"Q2","rows":[...]}, ...] */
+jazmin_open_path("sales.jzm", NULL, NULL, NULL, "{\"asOf\": 0}", &before, &error);   /* the file before the last append */
+```
 
 ## 29. Java: reading and writing
 

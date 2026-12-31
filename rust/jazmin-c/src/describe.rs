@@ -16,3 +16,8 @@ pub fn describe(file: &jazmin_reader, what: &str) -> Result<Json, Error> {
 pub fn links_checked(file: &jazmin_reader, limit: u64) -> Result<Json, Error> {
     jazmin::describe::links_checked(&file.reader, limit)
 }
+
+/// What `jazmin_versions` gives: the file's versions newest-first (spec 11.3).
+pub fn versions(file: &jazmin_reader) -> Result<Json, Error> {
+    jazmin::describe::versions(&file.reader)
+}

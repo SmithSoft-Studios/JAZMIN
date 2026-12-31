@@ -178,6 +178,31 @@ fn sort_key(key: &SortKey) -> Json {
     ])
 }
 
+/// The file's versions newest-first (spec 11.3), as `jazmin_versions` and the CLI `versions` give them: each
+/// version's number, when it was written, its note (null when none) and each table's live row count. Built here so
+/// the C binding and the command-line tool give the same JSON.
+pub fn versions(reader: &Reader) -> Result<Json, Error> {
+    Ok(Json::Array(
+        reader
+            .versions()?
+            .iter()
+            .map(|v| {
+                object([
+                    ("version", Some(Json::Number(v.version.to_string()))),
+                    ("writtenAt", time(Some(v.written_at))),
+                    ("note", Some(v.note.as_deref().map_or(Json::Null, |note| Json::String(note.to_owned())))),
+                    (
+                        "rows",
+                        list(&v.rows, |(table, rows)| {
+                            object([("table", text(table)), ("rows", Some(Json::Number(rows.to_string())))])
+                        }),
+                    ),
+                ])
+            })
+            .collect(),
+    ))
+}
+
 /// One column (spec 5.4), its items and fields walked.
 pub fn column(def: &Column) -> Json {
     object([

@@ -314,6 +314,17 @@ jazmin_status jazmin_describe(const struct jazmin_reader *reader,
                               struct jazmin_error **error);
 
 /*
+ The file's versions, newest first (spec 11.3), as a JSON array in *out (its own jazmin_buffer, freed with
+ jazmin_buffer_free): each {"version" (0 is the full write, k the file after k appends), "writtenAt" (ISO 8601),
+ "note" (null when none), "rows": [{"table", "rows"}] (each table's live row count)}. Open an earlier version by
+ passing {"asOf": k} as the options_json of jazmin_open_path / jazmin_open_memory. For an access-controlled file
+ this needs the owner key. The same JSON the command-line tool's versions prints.
+ */
+jazmin_status jazmin_versions(const struct jazmin_reader *reader,
+                              struct jazmin_buffer *out,
+                              struct jazmin_error **error);
+
+/*
  The rows a query selects, as an Arrow IPC stream: read it with jazmin_stream_next. table may be NULL for the first.
 
  query_json: {"filter": {"country": "ZA"}, "select": ["id", "name"], "offset": 0, "limit": 10, "reverse": false},
