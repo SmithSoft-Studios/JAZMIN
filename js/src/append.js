@@ -91,7 +91,7 @@ const kindOf = (call) => (call.delete ? 'delete' : call.upsert?.length ? 'upsert
 function startAppend(path, options, calls, atClash) {
   const {
     key, password, keyColumns, metadata, grant = [], revoke = [],
-    codec, level, chunkRows, chunkBytes, maxDegreeOfParallelism, priority, now,
+    codec, level, chunkRows, chunkBytes, maxDegreeOfParallelism, priority, now, note,
     addFiles = [], removeFiles = [], package: packageSettings, table, columns: given, addShapes = [], removeShapes = [], locks,
   } = options;
   if (calls.some((c) => c.upsert?.length) && (!Array.isArray(keyColumns) || keyColumns.length === 0)) {
@@ -221,6 +221,8 @@ function startAppend(path, options, calls, atClash) {
       key,
       access: owner ? accessFor(owner, granted, []) : undefined,
       now, // expired grants lose their key slots (full lock-out of old secrets needs compact/update)
+      note, // this version's note (spec 11.3); belongs to this append only
+
       files: addFiles,
       ...(packageSettings !== undefined ? { package: packageSettings } : {}),
       shapes: addShapes,

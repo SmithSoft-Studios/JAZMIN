@@ -294,3 +294,29 @@ fn an_old_appended_fixture_enumerates_by_the_backward_scan() {
         assert_eq!(at_zero.table(None).unwrap().count(None).unwrap(), 400, "{name} as_of 0");
     }
 }
+
+#[test]
+fn reads_a_versioned_fixture_written_by_the_javascript_and_dotnet_libraries() {
+    // js-versioned.jzm (js/scripts/make-versioned-fixtures.mjs) and dotnet-versioned.jzm (the .NET InteropTests) hold
+    // the same versions, each with a `previous` link and a note: v0 {1,2,3}, append {4,5} "added east africa", append
+    // {6} delete 1 "added NA, dropped 1". The core reads the fields whichever library wrote them (spec 11.3).
+    for name in ["js-versioned.jzm", "dotnet-versioned.jzm"] {
+        let reader = Reader::open_path(fixture(name)).unwrap();
+        let versions = reader.versions().unwrap();
+        assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), [2, 1, 0], "{name}");
+        assert_eq!(
+            versions.iter().map(|v| v.note.as_deref()).collect::<Vec<_>>(),
+            [Some("added NA, dropped 1"), Some("added east africa"), Some("first write")],
+            "{name}"
+        );
+        assert_eq!(versions.iter().map(|v| v.rows[0].1).collect::<Vec<_>>(), [5, 5, 3], "{name} live rows");
+        for (k, rows) in [(0u64, 3u64), (1, 5), (2, 5)] {
+            let options = OpenOptions {
+                as_of: Some(k),
+                ..OpenOptions::default()
+            };
+            let at = Reader::open_path_with(fixture(name), &options).unwrap();
+            assert_eq!(at.table(None).unwrap().count(None).unwrap(), rows, "{name} as_of {k}");
+        }
+    }
+}

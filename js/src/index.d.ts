@@ -602,6 +602,8 @@ export interface WriteOptions extends RewriteProgressOptions {
   now?: Date | number;
   /** Links between the tables, checked against them and kept in the metadata ('jazmin.links'). */
   links?: JazminLink[];
+  /** A note for this version, shown by JazminReader.versions() (spec 11.3). An append or compact may set its own. */
+  note?: string;
 }
 
 export interface ReadOptions {
@@ -619,10 +621,27 @@ export interface ReadOptions {
   /** The table to read, by name (default: the first). */
   table?: string;
   /**
+   * Open the file as of an earlier version (spec 11.3): the version number from JazminReader.versions(). 0 is the
+   * full write; k is the file after k appends. Default: the newest version. A value past the newest is an error.
+   */
+  asOf?: number;
+  /**
    * Memory or speed first (default 'balanced'). With 'speed', scans of files with one column group decompress the
    * next chunks on worker threads (up to 4; 2 for scans of more than a quarter of the columns) while rows are built.
    */
   priority?: JazminPriority;
+}
+
+/** One version a file holds (spec 11.3), as JazminReader.versions() gives it. */
+export interface Version {
+  /** The version number: 0 is the full write, k is the file after k appends. */
+  version: number;
+  /** When this version was written, in milliseconds since the epoch. */
+  writtenAt: number;
+  /** The note given when this version was written, or null. */
+  note: string | null;
+  /** Each table's live row count at this version, in the file's table order. */
+  rows: { table: string; rows: number }[];
 }
 
 /** Operators for one column (GraphQL-style "where" input). */
@@ -965,6 +984,8 @@ export interface UpdateOptions extends RewriteProgressOptions {
   delete?: Filter;
   /** Merged into the existing metadata. */
   metadata?: Record<string, JsonValue>;
+  /** A note for the new version, shown by JazminReader.versions() (spec 11.3). compact() collapses history to one version. */
+  note?: string;
   grant?: Grant[];
   revoke?: (JazminAccessKey | string)[];
   codec?: JazminCodec;
@@ -1320,6 +1341,11 @@ export class JazminReader implements Iterable<JazminRow> {
    * revoked or expired, file damaged), throws as open() would and this reader is untouched.
    */
   refresh(): JazminReader;
+  /**
+   * The versions this file holds (spec 11.3), newest first. Version 0 is the full write; version k is the file after
+   * k appends. Open an earlier version with ReadOptions.asOf. For an access-controlled file this needs the owner key.
+   */
+  versions(): Version[];
   close(): void;
   [Symbol.iterator](): Iterator<JazminRow>;
 }

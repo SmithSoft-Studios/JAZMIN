@@ -325,19 +325,57 @@ function readAt(fd, position, length) {
  * valid trailer (spec 4.2). `read(position, length)` reads the file. Returns { trailer, validEnd, recovered, last }.
  * With `floor` (changed()), the scan stops at the trailers that end there: null when none ends after it.
  */
-function findTrailer(read, size, flags, floor = 0) {
-  const parse = (t) => ({
+function parseTrailer(t) {
+  return {
     header: { offset: Number(t.readBigUInt64LE(0)), length: t.readUInt32LE(8) },
     keySlots: { offset: Number(t.readBigUInt64LE(12)), length: t.readUInt32LE(20) },
     signature: { offset: Number(t.readBigUInt64LE(24)), length: t.readUInt32LE(32) },
-  });
-  const valid = (t, at) => {
-    if (!t.subarray(40, 44).equals(MAGIC) || crc32(t.subarray(0, 36)) !== t.readUInt32LE(36)) return false;
-    const p = parse(t);
-    const ok = (r) => r.offset >= PREAMBLE_SIZE && r.offset + r.length <= at;
-    if (!ok(p.header) || (p.keySlots.length && !ok(p.keySlots)) || (p.signature.length && !ok(p.signature))) return false;
-    return Math.max(p.header.offset + p.header.length, p.signature.length ? p.signature.offset + p.signature.length : 0) === at;
   };
+}
+
+/** Whether the 44 bytes at `at` are a valid trailer: magic, CRC-32 and section pointers inside the version (spec 4.2). */
+function validTrailer(t, at) {
+  if (!t.subarray(40, 44).equals(MAGIC) || crc32(t.subarray(0, 36)) !== t.readUInt32LE(36)) return false;
+  const p = parseTrailer(t);
+  const ok = (r) => r.offset >= PREAMBLE_SIZE && r.offset + r.length <= at;
+  if (!ok(p.header) || (p.keySlots.length && !ok(p.keySlots)) || (p.signature.length && !ok(p.signature))) return false;
+  return Math.max(p.header.offset + p.header.length, p.signature.length ? p.signature.offset + p.signature.length : 0) === at;
+}
+
+/**
+ * The most recent valid trailer whose version ends at or before `ceiling`, by the backward scan of spec 11.2. Used to
+ * reach an earlier version when a header has no `previous` (spec 11.3), and to enumerate every version. Returns
+ * { trailer, validEnd } (validEnd = at + 44), or null when there is none down to the preamble.
+ */
+function scanTrailerBelow(read, size, ceiling) {
+  const BLOCK = 1 << 20;
+  const low = PREAMBLE_SIZE;
+  let end = Math.min(ceiling, size);
+  while (end > low + TRAILER_SIZE) {
+    const start = Math.max(low, end - BLOCK);
+    const block = read(start, end - start);
+    for (let i = block.lastIndexOf(MAGIC); i >= 0; i = i > 0 ? block.lastIndexOf(MAGIC, i - 1) : -1) {
+      const at = start + i - 40; // trailer start
+      if (at < low || at + TRAILER_SIZE > ceiling) continue;
+      const candidate = read(at, TRAILER_SIZE);
+      if (validTrailer(candidate, at)) return { trailer: parseTrailer(candidate), validEnd: at + TRAILER_SIZE };
+    }
+    if (start === low) break;
+    end = start + TRAILER_SIZE; // blocks overlap, so a trailer across their edge is seen whole
+  }
+  return null;
+}
+
+/** The valid trailer whose 44 bytes start at `at`, or null: used to follow a header's `previous` (spec 11.3). */
+function trailerAt(read, at, size) {
+  if (at < PREAMBLE_SIZE || at + TRAILER_SIZE > size) return null;
+  const buf = read(at, TRAILER_SIZE);
+  return validTrailer(buf, at) ? parseTrailer(buf) : null;
+}
+
+function findTrailer(read, size, flags, floor = 0) {
+  const parse = parseTrailer;
+  const valid = validTrailer;
   const last = Buffer.alloc(TRAILER_SIZE); // its own memory (not the shared pool): a reader keeps it while open
   read(size - TRAILER_SIZE, TRAILER_SIZE).copy(last);
   if (valid(last, size - TRAILER_SIZE) || !(flags & FLAG_APPENDED)) {
@@ -737,7 +775,7 @@ export class JazminReader {
    * for expiring keys - see enforceExpiry; `table`: the name of the table to read (default: the first).
    */
   constructor(source, {
-    key, password, unlockToken, now, accessState, table, priority = 'balanced', [SHARED]: from, [FIND_KEY]: candidates, [DERIVED]: derived,
+    key, password, unlockToken, now, accessState, table, asOf, priority = 'balanced', [SHARED]: from, [FIND_KEY]: candidates, [DERIVED]: derived,
     [NO_BROTLI]: noBrotli = false,
   } = {}) {
     this.#noBrotli = noBrotli;
@@ -755,10 +793,13 @@ export class JazminReader {
       return;
     }
     checkPriority(priority);
-    this.#readOptions = { unlockToken, now, accessState, table, priority };
+    if (asOf !== undefined && asOf !== null && (!Number.isInteger(asOf) || asOf < 0)) {
+      throw new JazminValidationError('asOf must be a version number: a non-negative integer');
+    }
+    this.#readOptions = { unlockToken, now, accessState, table, priority, asOf };
     this.#source = openSource(source);
     this.#path = typeof source === 'string' ? source : this.#source.path ?? null;
-    if (this.#path !== null) this.#openOptions = { key, password, unlockToken, now, accessState, table, priority };
+    if (this.#path !== null) this.#openOptions = { key, password, unlockToken, now, accessState, table, asOf, priority };
     try {
       this.#open(key, password, derived);
     } catch (error) {
@@ -785,7 +826,23 @@ export class JazminReader {
     this.kdfIterations = iterations || undefined;
     this.encrypted = (flags & FLAG_ENCRYPTED) !== 0;
 
-    const trailer = this.#locateTrailer(size, flags);
+    let trailer = this.#locateTrailer(size, flags);
+    // Open as of an earlier version (spec 11.3): walk the version trailers newest-first by scanning (no header decode,
+    // so it works for every key), then use version k's trailer as the file's.
+    const { asOf } = this.#readOptions;
+    if (asOf !== undefined && asOf !== null) {
+      const read = (position, length) => this.#source.read(position, length);
+      const chain = [{ trailer, validEnd: this.#validEnd }];
+      for (let step = scanTrailerBelow(read, size, trailer.header.offset); step; ) {
+        chain.push(step);
+        step = scanTrailerBelow(read, size, step.trailer.header.offset);
+      }
+      const newest = chain.length - 1;
+      if (asOf > newest) throw new JazminValidationError(`No version ${asOf}: the newest version is ${newest}`);
+      const chosen = chain[newest - asOf];
+      trailer = chosen.trailer;
+      this.#validEnd = chosen.validEnd;
+    }
     this.#headerRef = trailer.header;
     const headerSection = Buffer.from(this.#source.read(trailer.header.offset, trailer.header.length));
     this.#headerEnvelope = Buffer.from(headerSection.subarray(0, ENVELOPE_SIZE)); // changed(): a copy of its own
@@ -953,6 +1010,58 @@ export class JazminReader {
     this.#checkPath('refresh()');
     if (!this.changed()) return this;
     return new JazminReader(this.#path, { ...this.#openOptions, [DERIVED]: this.#derived });
+  }
+
+  /** Decodes the header whose section is `href`, with the file's header key (the key, salt and file id are the same
+   * across versions, spec 11.2). */
+  #versionHeader(href) {
+    const section = Buffer.from(this.#source.read(href.offset, href.length));
+    this.#refuseBrotli(section, 'header');
+    if (this.#access) {
+      return decodeHeader(decodeSection(section, { key: headerKey(this.#access.headerSecret, this.#salt), fileId: this.#fileId, sectionId: 'header' }));
+    }
+    return decodeHeader(decodeSection(section, { key: this.#keys?.headerKey, fileId: this.#fileId, sectionId: 'header', plainFile: !this.encrypted }));
+  }
+
+  /**
+   * The versions this file holds (spec 11.3), newest first: `{ version, writtenAt, note, rows }`. Version 0 is the
+   * full write; version k is the file after k appends. `rows` lists each table's live row count at that version.
+   * The walk follows each header's `previous`, falling back to the backward trailer scan for a version written
+   * without it, so every file - including those from formats 1.0 to 1.7.x - enumerates. For an access-controlled
+   * file this needs the owner key, because each version's header is the owner's (spec 7.6).
+   */
+  versions() {
+    if (this.#access && !this.#access.isOwner) {
+      throw new JazminKeyError('Listing versions needs the owner key for an access-controlled file');
+    }
+    const { size } = this.#source;
+    const read = (position, length) => this.#source.read(position, length);
+    const out = [];
+    let href = this.#headerRef;
+    for (;;) {
+      const header = this.#versionHeader(href);
+      const version = header.appendCount;
+      out.push({
+        version,
+        writtenAt: version === 0 ? header.created : header.modified,
+        note: header.note ? header.note : null,
+        rows: header.tables.map((t) => ({ table: t.name, rows: Math.max(0, t.rowCount - t.deletedCount) })),
+      });
+      if (header.previous !== 0) {
+        const trailer = trailerAt(read, header.previous, size);
+        if (!trailer || !(trailer.header.offset < href.offset)) {
+          throw new JazminFormatError("Version chain: a header's previous does not point to an earlier valid trailer");
+        }
+        href = trailer.header;
+      } else if (version > 0) {
+        const step = scanTrailerBelow(read, size, href.offset); // a version written without `previous` (spec 11.3)
+        if (!step) break;
+        href = step.trailer.header;
+      } else {
+        break;
+      }
+    }
+    return out;
   }
 
   /** Internal (tests): the key derived from the password, or null. */

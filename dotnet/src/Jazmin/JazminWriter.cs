@@ -53,6 +53,9 @@ public sealed class JazminWriteOptions
 
     public JsonObject? Metadata { get; set; }
 
+    /// <summary>A note for this version, shown by <see cref="JazminReader.Versions"/> (spec 11.3). An append or compact may set its own.</summary>
+    public string? Note { get; set; }
+
     /// <summary>Links between the tables (docs/design/table-links.md), checked against them and kept in the metadata.</summary>
     public IReadOnlyList<JazminLink>? Links { get; set; }
 
@@ -1310,6 +1313,10 @@ public sealed class JazminWriter : IDisposable, IAsyncDisposable
             // Package settings are kept with the file directories, also in a file with no stored files (masks, online).
             Files = _fileEntries.Count > 0 || _shapes.Count > 0 || (_packageSet ? _options.Package is not null : _packageJson is not null) ? WriteFileDirectories(segment) : null,
             Deltas = deltas,
+            // The version chain (spec 11.3): on an append, the previous version's trailer offset; this version's note, if any.
+            // Both belong to this version only - neither is carried from the file's previous header.
+            Previous = cont is null ? 0UL : (ulong)(cont.ValidEnd - FormatConstants.TrailerSize),
+            Note = _options.Note ?? "",
         };
 
         (long Offset, int Length, byte[] Section)? keySlots = null;

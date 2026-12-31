@@ -520,7 +520,7 @@ export class JazminWriter {
       columns, metadata = {}, codec = DEFAULTS.codec, level, chunkRows = DEFAULTS.chunkRows,
       chunkBytes = DEFAULTS.chunkBytes, key, password, kdfIterations = DEFAULTS.kdfIterations, sortedBy, access, now,
       layout, files, package: packageSettings, tables, priority = 'balanced', compactIndexes = false, shapes, links,
-      onProgress, signal, locks, regroup = false,
+      onProgress, signal, locks, regroup = false, note,
     } = options;
     signal?.throwIfAborted();
     this.#progress = onProgress || signal ? { onProgress, signal, total: options[PROGRESS_TOTAL] ?? null, written: 0 } : null;
@@ -536,6 +536,7 @@ export class JazminWriter {
     if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
       throw new JazminValidationError('metadata must be a plain object');
     }
+    if (note !== undefined && note !== null && typeof note !== 'string') throw new JazminValidationError('note must be a string');
     if (key && password) throw new JazminValidationError('Supply either key or password, not both');
     // An empty password is not "no password": the caller believes the file is protected.
     if (password !== undefined && password !== null && (typeof password !== 'string' || password.length === 0)) {
@@ -545,7 +546,7 @@ export class JazminWriter {
       throw new JazminValidationError(`kdfIterations must be from ${MIN_KDF_ITERATIONS} to ${MAX_KDF_ITERATIONS}`);
     }
     this.#options = {
-      metadata, codec, level, kdfIterations: password ? kdfIterations : 0, now: toMs(now),
+      metadata, codec, level, note: note || '', kdfIterations: password ? kdfIterations : 0, now: toMs(now),
       pageBytes: options[PAGING]?.pageBytes ?? INDEX_PAGE_BYTES,
       keySlotPageBytes: options[PAGING]?.keySlotPageBytes ?? KEY_SLOT_PAGE_BYTES,
       chunkMap: options[CHUNK_MAP] !== false,
@@ -1280,6 +1281,10 @@ export class JazminWriter {
       files: this.#files.entries.size > 0 || this.#shapes.size > 0 || this.#hasPackage() ? this.#writeFileDirectories(segment) : null,
       access: null,
       deltas,
+      // The version chain (spec 11.3): on an append, the previous version's trailer offset; this version's note, if any.
+      // Both belong to this version only - neither is carried from the file's previous header.
+      previous: cont ? cont.validEnd - TRAILER_SIZE : 0,
+      note: this.#options.note || '',
     };
 
     let keySlots = null;
