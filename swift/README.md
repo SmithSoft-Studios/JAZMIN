@@ -8,9 +8,9 @@ monorepo's CI can prove it against the same core and fixtures as every other bin
 carrying a prebuilt XCFramework for Apple platforms, in its own repository — is a separate, release-time matter.
 
 > **Status:** reading (#571). The package opens files and reads them — `query` (rows as an Arrow IPC stream), `count`,
-> `describe`, `export`/`exportCSV`, `row`/`rows`, `verify`, `unlock` (open a lock) and `shapeSchema` — and passes the
-> shared conformance suite's `plain`, `query`, `encrypted`, `shared` and `merged` levels in full. Reading stored files
-> (`files`) and publisher verification (`signed`) come next, then writing, then packaging.
+> `describe`, `export`/`exportCSV`, `row`/`rows`, `readFile`/`openFile` (stored files), `verify`, `unlock` (open a
+> lock) and `shapeSchema` — and passes the shared conformance suite's `plain`, `query`, `encrypted`, `shared`,
+> `merged` and `files` levels in full. Publisher verification (`signed`) comes next, then writing, then packaging.
 
 ## Building and testing from a checkout
 
