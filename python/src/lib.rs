@@ -672,6 +672,34 @@ impl Reader {
             .collect()
     }
 
+    /// The file's versions, newest first (spec 11.3): each a dict with `version` (0 is the full write, *k* the file
+    /// after *k* appends), `written_at` (a `datetime` with a time zone), `note` (the version's note, or None) and
+    /// `rows` (a list of `{"table", "rows"}` dicts, each table's live row count). Open an earlier version with
+    /// `jazmin.open(..., as_of=k)`. For an access-controlled file this needs the owner key.
+    fn versions<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let file = self.shared.file()?;
+        let versions = py.detach(|| file.reader.versions()).map_err(raise)?;
+        let convert = Convert::new(py)?;
+        versions
+            .into_iter()
+            .map(|version| {
+                let out = PyDict::new(py);
+                out.set_item("version", version.version)?;
+                out.set_item("written_at", moment_or_none(py, &convert, Some(version.written_at))?)?;
+                out.set_item("note", version.note)?;
+                let rows = PyList::empty(py);
+                for (table, count) in version.rows {
+                    let entry = PyDict::new(py);
+                    entry.set_item("table", table)?;
+                    entry.set_item("rows", count)?;
+                    rows.append(entry)?;
+                }
+                out.set_item("rows", rows)?;
+                Ok(out)
+            })
+            .collect()
+    }
+
     /// Whether the file needs a key or a password.
     #[getter]
     fn encrypted(&self) -> PyResult<bool> {
@@ -1441,7 +1469,8 @@ impl ReaderCache {
         now: Option<&Bound<'_, PyAny>>,
         access_state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<ReaderLease> {
-        let options = open_options(key, password, unlock_token, now, access_state)?;
+        // The cache leases readers of the current version; open an earlier one with jazmin.open(as_of=...).
+        let options = open_options(key, password, unlock_token, now, access_state, None)?;
         let lease = py.detach(|| self.cache.open(&path, &options)).map_err(raise)?;
         // A handle over a clone of the leased reader, so every Reader method works; it shares the one open file with
         // the lease, so an unlock through it is seen when the lease is released (the entry is then not kept).
@@ -1530,6 +1559,7 @@ fn open_options(
     unlock_token: Option<String>,
     now: Option<&Bound<'_, PyAny>>,
     access_state: Option<&Bound<'_, PyAny>>,
+    as_of: Option<u64>,
 ) -> PyResult<OpenOptions> {
     let access_state = match access_state {
         Some(state) if !state.is_none() => match state.cast::<PyBool>() {
@@ -1557,13 +1587,13 @@ fn open_options(
         unlock_token,
         now,
         access_state,
-        // Opening as of a version (spec 11.3) is not yet offered to Python (a later slice); the field keeps the core happy.
-        as_of: None,
+        // Open the file as of an earlier version (spec 11.3): the version number from versions().
+        as_of,
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None))]
+#[pyo3(signature = (file, *, key=None, password=None, table=None, unlock_token=None, now=None, access_state=None, as_of=None))]
 #[allow(clippy::too_many_arguments)]
 fn open(
     py: Python<'_>,
@@ -1574,8 +1604,9 @@ fn open(
     unlock_token: Option<String>,
     now: Option<&Bound<'_, PyAny>>,
     access_state: Option<&Bound<'_, PyAny>>,
+    as_of: Option<u64>,
 ) -> PyResult<Reader> {
-    let options = open_options(key, password, unlock_token, now, access_state)?;
+    let options = open_options(key, password, unlock_token, now, access_state, as_of)?;
     // The file's id (spec 5.1), for the error an online key gets: from the bytes given, or read from the path.
     let id_in = |bytes: &[u8]| bytes.get(8..24).map(|id| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let (reader, file_id) = if let Ok(bytes) = file.cast::<PyBytes>() {
@@ -3432,13 +3463,14 @@ impl Writer {
 #[pymethods]
 impl Writer {
     #[new]
-    #[pyo3(signature = (file, columns=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
+    #[pyo3(signature = (file, columns=None, *, metadata=None, note=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         file: &Bound<'_, PyAny>,
         columns: Option<&Bound<'_, PyAny>>,
         metadata: Option<&Bound<'_, PyAny>>,
+        note: Option<String>,
         chunk_rows: usize,
         chunk_bytes: usize,
         codec: &str,
@@ -3509,8 +3541,8 @@ impl Writer {
             },
             links: links.map_or(Ok(None), links_of)?,
             created: None,
-            // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
-            note: None,
+            // This version's note (spec 11.3); an empty note is left out.
+            note: note.filter(|note| !note.is_empty()),
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
             shapes: shapes
                 .filter(|given| !given.is_none())
@@ -4134,7 +4166,7 @@ fn links_of(links: &Bound<'_, PyAny>) -> PyResult<Option<Vec<core::Link>>> {
 /// a column takes it in `write`, by the column's name, or None for no mask. Every key that had the column gets it masked,
 /// or reads it again. Filters, `set` and `key_columns` name the column itself, and find its values in every row.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, regroup=false, progress=None, _sizes=false))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, set=None, r#where=None, tables=None, metadata=None, note=None, grants=None, revoke=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, add_files=None, remove_files=None, package=None, add_shapes=None, remove_shapes=None, indexes=None, columns=None, sorted_by=None, masks=None, add_tables=None, remove_tables=None, rename_tables=None, links=None, locks=None, remove_locks=None, compact_indexes=None, regroup=false, progress=None, _sizes=false))]
 #[allow(clippy::too_many_arguments)]
 fn update<'py>(
     py: Python<'py>,
@@ -4147,6 +4179,7 @@ fn update<'py>(
     r#where: Option<&Bound<'py, PyAny>>,
     tables: Option<&Bound<'py, PyAny>>,
     metadata: Option<&Bound<'py, PyAny>>,
+    note: Option<String>,
     grants: Option<&Bound<'py, PyAny>>,
     revoke: Option<&Bound<'py, PyAny>>,
     key: Option<String>,
@@ -4295,8 +4328,8 @@ fn update<'py>(
         locks,
         remove_locks,
         metadata,
-        // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
-        note: None,
+        // This version's note (spec 11.3); an empty note is left out.
+        note: note.filter(|note| !note.is_empty()),
         add_files,
         remove_files,
         package,
@@ -4811,7 +4844,7 @@ fn files_to_change(add: Option<&Bound<'_, PyAny>>, remove: Option<&Bound<'_, PyA
 /// not know how many rows are to come). An error it raises stops the append, is raised in its place, and the file is
 /// left as it was. Ctrl+C stops it too.
 #[pyfunction]
-#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, now=None, progress=None))]
+#[pyo3(signature = (file, *, insert=None, upsert=None, key_columns=None, delete=None, table=None, metadata=None, note=None, key=None, password=None, codec=None, level=None, chunk_rows=None, chunk_bytes=None, columns=None, add_files=None, remove_files=None, grants=None, now=None, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn append<'py>(
     py: Python<'py>,
@@ -4822,6 +4855,7 @@ fn append<'py>(
     delete: Option<&Bound<'py, PyAny>>,
     table: Option<String>,
     metadata: Option<&Bound<'py, PyAny>>,
+    note: Option<String>,
     key: Option<String>,
     password: Option<String>,
     codec: Option<&str>,
@@ -4883,8 +4917,8 @@ fn append<'py>(
         remove_files,
         grants,
         metadata,
-        // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
-        note: None,
+        // This version's note (spec 11.3); an empty note is left out.
+        note: note.filter(|note| !note.is_empty()),
         codec,
         level,
         chunk_rows,
@@ -5222,7 +5256,7 @@ fn begin_append(
         remove_files,
         grants,
         metadata,
-        // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
+        // A note on a transaction's append (spec 11.3) is a follow-up across JS, .NET and Python together (H-124).
         note: None,
         key,
         password,
@@ -5461,7 +5495,7 @@ fn apply_changes<'py>(
 /// `rows` may be a whole table: a pandas `DataFrame`, a pyarrow `Table`, or another that gives Arrow data (see
 /// `Writer.write_rows`). `columns` may then be left out, and are the table's own.
 #[pyfunction]
-#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
+#[pyo3(signature = (file, columns=None, rows=None, *, metadata=None, note=None, chunk_rows=4096, chunk_bytes=1_048_576, codec="deflate", level=6, indexes=None, sorted_by=None, tables=None, key=None, password=None, kdf_iterations=600_000, access=None, files=None, package=None, shapes=None, locks=None, links=None, regroup=false, compact_indexes=false, progress=None))]
 #[allow(clippy::too_many_arguments)]
 fn write(
     py: Python<'_>,
@@ -5469,6 +5503,7 @@ fn write(
     columns: Option<&Bound<'_, PyAny>>,
     rows: Option<&Bound<'_, PyAny>>,
     metadata: Option<&Bound<'_, PyAny>>,
+    note: Option<String>,
     chunk_rows: usize,
     chunk_bytes: usize,
     codec: &str,
@@ -5523,6 +5558,7 @@ fn write(
         file,
         columns,
         metadata,
+        note,
         chunk_rows,
         chunk_bytes,
         codec,
