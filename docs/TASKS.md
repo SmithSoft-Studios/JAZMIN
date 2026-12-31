@@ -93,6 +93,16 @@ Still deferred to a follow-up (below): a ThreadSanitizer job, a write benchmark 
 non-case self-checks (JSON/XML import vectors, owner key service, reader cache, progress callbacks, grown columns)
 through the header.
 
+**Swift (#571), step 1 — foundation (work in progress):** the design note ([swift.md](design/swift.md), approved
+2026-12-30) is now a package. `swift/` is a SwiftPM package on the C interface — a `CJazmin` module map over
+`jazmin.h`, a `Jazmin` target — carrying `JazminError` (a `Kind` struct of statics, not an enum, so a status from a
+newer core round-trips) and `JazminReader`'s open/close/`deinit` lifetime; reading rows, then writing, follow in later
+slices. `.github/workflows/swift.yml` builds the C library on a macOS runner, gives the dylib an `@rpath` install name,
+and runs `swift test` linking it. Develops here against the monorepo's core and fixtures, like every other binding; the
+published package (a binary XCFramework in its own repository, decisions 1–2) is a release-time matter. The
+platform-neutral bulk also builds and tests on Linux in the official Swift container (`swift/README.md`), the local loop
+while the owner's desk is Windows. **New binding over the existing C interface — no format or crypto change.**
+
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 
 **Parallel (agentic, no parity gate):** ~~**J-8** schema + codegen~~ ✅ done (JSON Schema on all six surfaces; codegen
