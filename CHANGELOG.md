@@ -7,15 +7,19 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
-- **A native command-line tool over the Rust core (`#670`, read commands, work in progress).** A new crate
-  `rust/jazmin-cli` builds `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no
-  runtime to install. It runs the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they
-  read. This slice is the read surface — `inspect`, `schema`, `query` (JSON lines, JSON or CSV), `count`, `verify`,
-  `check` and `keygen` — printing JSON on stdout. Secrets (key, password, unlock token) are taken from a file, an
+- **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
+  `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
+  the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is
+  `inspect`, `schema`, `query` (JSON lines, JSON or CSV), `count`, `verify`, `check` and `keygen`; the write surface is
+  now `create` (import JSON / JSON Lines / CSV / XML with `--from`, or a full write spec with `--spec`: columns, rows,
+  several tables, metadata, indexes, stored files), `append`, `compact` and `convert` (between a data file and a `.jzm`,
+  by the extensions). All print JSON on stdout. Secrets (key, password, unlock token) are taken from a file, an
   environment variable or stdin, **never** from an argument; the exit code is the kind of failure (the C statuses, and
-  `64` for a usage error). The description a file gives is now built once in the core (`jazmin::describe`), shared by
-  the C bindings and this tool, so their JSON matches. The write surface follows. See `docs/USER-GUIDE.md` §25.2 and
-  the design in `docs/design/cli.md`. **No format or crypto change.**
+  `64` for a usage error). `create` is atomic: a refused write leaves no file. The tool is now a writer in the
+  conformance suite's `write` level — it writes every case and the JavaScript and .NET libraries read the files back
+  (the CI job "Core writes, JavaScript and .NET read"). The management surface (change files, stored-file get/put,
+  locks, key rotation) and the `sequences` level follow. See `docs/USER-GUIDE.md` §25.2 and the design in
+  `docs/design/cli.md`. **No format or crypto change.**
 - **C and C++: the C library given out as a per-system archive (`#572`, step 1, work in progress).** The JAZMIN C
   library (`rust/jazmin-c`) is now packaged for release on its own — the first time the C interface is given out
   (`docs/design/c-header.md`, decision 5). A workflow (`.github/workflows/c-package.yml`) builds the library, shared and
