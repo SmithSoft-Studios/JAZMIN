@@ -7,10 +7,12 @@ This is the **development** package. It builds the binding against the C library
 monorepo's CI can prove it against the same core and fixtures as every other binding. The **published** package —
 carrying a prebuilt XCFramework for Apple platforms, in its own repository — is a separate, release-time matter.
 
-> **Status:** reading (#571). The package opens files and reads them — `query` (rows as an Arrow IPC stream), `count`,
-> `describe`, `export`/`exportCSV`, `row`/`rows`, `readFile`/`openFile` (stored files), `verify`, `unlock` (open a
-> lock) and `shapeSchema` — and passes **every reading level the shared conformance suite has** (`plain`, `query`,
-> `encrypted`, `shared`, `merged`, `files` and `signed`) in full. Writing comes next, then packaging.
+> **Status:** reading complete, writing begun (#571). The package reads files — `query` (rows as an Arrow IPC
+> stream), `count`, `describe`, `export`/`exportCSV`, `row`/`rows`, `readFile`/`openFile` (stored files), `verify`,
+> `unlock` and `shapeSchema` — passing **every reading level the shared conformance suite has** (`plain`, `query`,
+> `encrypted`, `shared`, `merged`, `files`, `signed`) in full; and writes a new file — `JazminWriter.create`/`rows`
+> (rows as Arrow IPC bytes) / `file` / `finish` — passing the **`write`** level in full. Appends/updates
+> (`sequences`) and CSV-vector writing come next, then packaging.
 
 ## Building and testing from a checkout
 
@@ -65,5 +67,6 @@ rewritten, and use the checkout's absolute path in place of `"$PWD"`.
 - `Sources/Jazmin/` — the Swift API.
 - `Tests/JazminTests/` — the tests, including the shared conformance suite (`ConformanceTests.swift`). The suite
   compares decoded cell values, so the tests decode the query's Arrow IPC with a small reader kept to the test target
-  (`ArrowIPC.swift`); the package itself depends on no Arrow library and hands rows back as raw Arrow IPC `Data`, for
-  the caller's Arrow library to read.
+  (`ArrowIPC.swift`) and encode the write level's rows with its mirror writer (`ArrowIPCWriter.swift`), held in step
+  by a round-trip test; the package itself depends on no Arrow library and gives and takes rows as raw Arrow IPC
+  `Data`, for the caller's Arrow library to read and make.

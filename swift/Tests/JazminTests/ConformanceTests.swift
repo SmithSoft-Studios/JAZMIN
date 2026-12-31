@@ -33,6 +33,7 @@ final class ConformanceTests: XCTestCase {
     func testMergedLevel() throws { try runLevel("merged") }
     func testFilesLevel() throws { try runLevel("files") }
     func testSignedLevel() throws { try runLevel("signed") }
+    func testWriteLevel() throws { try runWriteLevel() }
 
     // MARK: - Running a level
 
@@ -72,13 +73,18 @@ final class ConformanceTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty, "level \(level):\n" + failures.joined(separator: "\n"))
     }
 
-    /// Why a case fails for one file, or nil when it passes.
+    /// Why a case fails for one file under spec/fixtures, or nil when it passes.
     private func check(_ c: JSONValue, fixture: String, fromMemory: Bool) -> String? {
+        checkPath(c, path: specRoot() + "/fixtures/" + fixture, fromMemory: fromMemory)
+    }
+
+    /// Why a case fails for the file at an absolute path (a fixture, or a file the write level just wrote), or nil.
+    private func checkPath(_ c: JSONValue, path: String, fromMemory: Bool) -> String? {
         let expect = c.member("expect") ?? .object([])
         let wantError = expect.member("error")?.string
         let errorIfAny = expect.member("errorIfAny")?.string
         do {
-            let actual = try perform(c, path: specRoot() + "/fixtures/" + fixture, fromMemory: fromMemory)
+            let actual = try perform(c, path: path, fromMemory: fromMemory)
             if errorIfAny != nil { return nil } // the file was sound this time, which is allowed
             if let want = wantError { return "expected a \(want) error, got \(actual.serialized())" }
             if let describe = expect.member("describe") {
@@ -453,6 +459,261 @@ final class ConformanceTests: XCTestCase {
             options.now = Date(timeIntervalSince1970: Double(isoToMillis(now)) / 1000.0)
         }
         return options
+    }
+
+    // MARK: - The write level (write a file, then read it back as the checks say)
+
+    private func runWriteLevel() throws {
+        let dir = specRoot() + "/conformance/cases/write"
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir)
+            .filter { $0.hasSuffix(".json") }.sorted()
+        XCTAssertFalse(files.isEmpty, "no case files in \(dir)")
+
+        let tempRoot = NSTemporaryDirectory() + "jazmin-swift-write-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: tempRoot) }
+
+        var ran = 0
+        var failures: [String] = []
+        for file in files {
+            let doc = try JSONValue.parse(readText(dir + "/" + file))
+            for rawCase in doc.member("cases")?.array ?? [] {
+                let c = try resolve(rawCase)
+                let id = c.member("id")?.string ?? "?"
+                let path = tempRoot + "/" + id.replacingOccurrences(of: "/", with: "--") + ".jzm"
+                let wantError = c.member("expect")?.member("error")?.string
+                do {
+                    try writeCase(c.member("write") ?? .object([]), to: path)
+                } catch let error as JazminError {
+                    if let want = wantError {
+                        if kindName(error) != want { failures.append("\(id): refused with \(kindName(error)) (expected \(want))") }
+                    } else {
+                        failures.append("\(id): refused: \(error)")
+                    }
+                    continue
+                }
+                if wantError != nil {
+                    failures.append("\(id): written, and should have been refused")
+                    continue
+                }
+                for check in c.member("checks")?.array ?? [] {
+                    ran += 1
+                    if let why = checkPath(check, path: path, fromMemory: false) {
+                        failures.append("\(id) \((check.member("do") ?? .null).serialized()): \(why)")
+                    }
+                }
+            }
+        }
+        print("Swift conformance level write: \(ran) checks run, 0 deferred, \(failures.count) failed")
+        XCTAssertTrue(failures.isEmpty, "level write:\n" + failures.joined(separator: "\n"))
+    }
+
+    /// Writes one case's file: a writer per the `write` spec, each table's rows as an Arrow IPC stream, its stored
+    /// files, then finish. Throws (and gives the writer up) if the library refuses it.
+    private func writeCase(_ write: JSONValue, to path: String) throws {
+        let writer = try JazminWriter.create(path: path, options: createOptions(write))
+        do {
+            let tables: [(name: String?, columns: [JSONValue], rows: [JSONValue])]
+            if let specs = write.member("tables")?.array {
+                tables = specs.map { (name: $0.member("name")?.string,
+                                      columns: $0.member("columns")?.array ?? [],
+                                      rows: $0.member("rows")?.array ?? []) }
+            } else {
+                tables = [(name: nil, columns: write.member("columns")?.array ?? [], rows: write.member("rows")?.array ?? [])]
+            }
+            for table in tables {
+                // Only the columns some row gives a value for (the Arrow writer's rule); the first column if none do.
+                let given = table.columns.filter { column in
+                    let name = column.member("name")?.string ?? ""
+                    return table.rows.contains { $0.member(name) != nil }
+                }
+                let columns = given.isEmpty ? Array(table.columns.prefix(1)) : given
+                let fields = columns.map { arrowField($0) }
+                let rows = try table.rows.map { row in
+                    try columns.map { column in
+                        try physical(row.member(column.member("name")?.string ?? "") ?? .null,
+                                     type: column.member("type")?.string ?? "string", column: column)
+                    }
+                }
+                try writer.rows(encodeArrow(fields: fields, rows: rows), table: table.name)
+            }
+            for stored in write.member("files")?.array ?? [] {
+                try writer.file(fileSpec(stored), bytes: try storedBytes(stored.member("content") ?? .object([])))
+            }
+            try writer.finish()
+        } catch {
+            writer.close() // give the writer up; the path is left untouched
+            throw error
+        }
+    }
+
+    // MARK: Building write options and Arrow fields from a case
+
+    private func createOptions(_ write: JSONValue) -> CreateOptions {
+        var options = CreateOptions()
+        if let specs = write.member("tables")?.array {
+            options.tables = specs.map {
+                TableSpec(name: $0.member("name")?.string,
+                          columns: jazminColumns($0.member("columns")?.array ?? []),
+                          sortedBy: sortKeys($0.member("sortedBy")))
+            }
+        } else {
+            options.columns = jazminColumns(write.member("columns")?.array ?? [])
+            options.sortedBy = sortKeys(write.member("sortedBy"))
+        }
+        if case .object(let pairs)? = write.member("metadata") {
+            var metadata: [String: JazminValue] = [:]
+            for (key, value) in pairs { metadata[key] = jazminValue(value) }
+            options.metadata = metadata
+        }
+        options.chunkRows = write.member("chunkRows")?.intValue.map(Int.init)
+        options.codec = write.member("codec")?.string
+        options.kdfIterations = write.member("kdfIterations")?.intValue.map(Int.init)
+        options.key = write.member("key")?.string
+        options.password = write.member("password")?.string
+        return options
+    }
+
+    private func jazminColumns(_ columns: [JSONValue]) -> [JazminColumn] {
+        columns.map { column in
+            let type = JazminColumn.Kind(rawValue: column.member("type")?.string ?? "string") ?? .string
+            var children: [JazminColumn] = []
+            if type == .list, let item = column.member("item") { children = jazminColumns([item]) }
+            if type == .object { children = jazminColumns(column.member("fields")?.array ?? []) }
+            var nullable = true
+            if case .bool(let b)? = column.member("nullable") { nullable = b }
+            return JazminColumn(
+                name: column.member("name")?.string ?? "item",
+                type: type,
+                nullable: nullable,
+                description: column.member("description")?.string,
+                index: (column.member("index")?.array ?? []).compactMap { $0.string },
+                children: children
+            )
+        }
+    }
+
+    private func sortKeys(_ value: JSONValue?) -> [SortKey]? {
+        guard let items = value?.array else { return nil }
+        return items.map { entry in
+            if let column = entry.string { return SortKey(column) }
+            var nocase = false, natural = false
+            if case .bool(let b)? = entry.member("nocase") { nocase = b }
+            if case .bool(let b)? = entry.member("natural") { natural = b }
+            return SortKey(entry.member("column")?.string ?? "", nocase: nocase, natural: natural)
+        }
+    }
+
+    private func fileSpec(_ stored: JSONValue) -> FileSpec {
+        FileSpec(
+            path: stored.member("path")?.string ?? "",
+            type: stored.member("type")?.string,
+            groups: (stored.member("groups")?.array)?.compactMap { $0.string },
+            actions: stored.member("actions").map { jazminValue($0) },
+            lock: stored.member("lock")?.string
+        )
+    }
+
+    private func storedBytes(_ content: JSONValue) throws -> [UInt8] {
+        if let text = content.member("text")?.string { return [UInt8](text.utf8) }
+        if let base64 = content.member("base64")?.string { return [UInt8](Data(base64Encoded: base64) ?? Data()) }
+        if let repeated = content.member("repeat")?.string, let size = content.member("size")?.intValue.map(Int.init) {
+            let unit = [UInt8](Data(base64Encoded: repeated) ?? Data())
+            guard !unit.isEmpty else { return [] }
+            var out = [UInt8]()
+            out.reserveCapacity(size)
+            while out.count < size { out.append(contentsOf: unit) }
+            return Array(out.prefix(size))
+        }
+        return []
+    }
+
+    // MARK: Values to physical Arrow
+
+    private func arrowField(_ column: JSONValue) -> AField {
+        let type = column.member("type")?.string ?? "string"
+        var children: [AField] = []
+        if type == "list", let item = column.member("item") { children = [arrowField(item)] }
+        if type == "object" { children = (column.member("fields")?.array ?? []).map { arrowField($0) } }
+        return AField(name: column.member("name")?.string ?? "item", kind: arrowKind(type), children: children)
+    }
+
+    private func arrowKind(_ type: String) -> AField.Kind {
+        switch type {
+        case "int": return .int
+        case "float": return .float
+        case "bool": return .bool
+        case "datetime": return .timestamp
+        case "binary": return .binary
+        case "list": return .list
+        case "object": return .object
+        default: return .utf8 // string, decimal, json all travel as Arrow Utf8
+        }
+    }
+
+    private func physical(_ value: JSONValue, type: String, column: JSONValue) throws -> Physical {
+        if value.isNull { return .null }
+        switch type {
+        case "int": return .int(int64(value))
+        case "float": return .double(doubleValue(value))
+        case "bool": if case .bool(let b) = value { return .bool(b) }; return .null
+        case "string", "decimal": return .text(value.string ?? "")
+        case "datetime": return .timestamp(isoToMillis(value.string ?? ""))
+        case "binary": return .binary([UInt8](Data(base64Encoded: value.string ?? "") ?? Data()))
+        case "json": return .text(value.serialized()) // the json column stores the value's JSON text
+        case "list":
+            let item = column.member("item") ?? .object([])
+            let itemType = item.member("type")?.string ?? "string"
+            return .list(try (value.array ?? []).map { try physical($0, type: itemType, column: item) })
+        case "object":
+            var members: [String: Physical] = [:]
+            for field in column.member("fields")?.array ?? [] {
+                let name = field.member("name")?.string ?? ""
+                members[name] = try physical(value.member(name) ?? .null, type: field.member("type")?.string ?? "string", column: field)
+            }
+            return .object(members)
+        default:
+            return .null
+        }
+    }
+
+    private func int64(_ value: JSONValue) -> Int64 {
+        switch value {
+        case .int(let n): return n
+        case .double(let d): return Int64(d)
+        case .string(let s): return Int64(s) ?? 0
+        default: return 0
+        }
+    }
+
+    private func doubleValue(_ value: JSONValue) -> Double {
+        switch value {
+        case .double(let d): return d
+        case .int(let n): return Double(n)
+        case .string(let s):
+            switch s {
+            case "NaN": return .nan
+            case "Infinity": return .infinity
+            case "-Infinity": return -.infinity
+            default: return Double(s) ?? 0
+            }
+        default: return 0
+        }
+    }
+
+    private func jazminValue(_ value: JSONValue) -> JazminValue {
+        switch value {
+        case .null: return .null
+        case .bool(let b): return .bool(b)
+        case .int(let n): return .int(n)
+        case .double(let d): return .double(d)
+        case .string(let s): return .string(s)
+        case .array(let items): return .array(items.map { jazminValue($0) })
+        case .object(let pairs):
+            var members: [String: JazminValue] = [:]
+            for (key, value) in pairs { members[key] = jazminValue(value) }
+            return .object(members)
+        }
     }
 
     // MARK: - Publisher signatures (spec 4.4)

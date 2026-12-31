@@ -8687,13 +8687,14 @@ vectors, key rotation and compaction — proved the same way as the other bindin
 UndefinedBehaviorSanitizer. For interop, CI has the C++ binding write a file and the JavaScript and .NET libraries —
 each its own native implementation of the format — read it back and check its rows.
 
-## 33. Swift: reading
+## 33. Swift: reading and writing
 
-The repository has a Swift package, [swift/](../swift/README.md), that reads JAZMIN files by calling the C library of
-section 28. Swift imports the C interface directly — no FFI shim — so it reads what the C interface reads, and reads
-exactly the files JavaScript, .NET, Python, C, Java and Go read.
+The repository has a Swift package, [swift/](../swift/README.md), that reads and writes JAZMIN files by calling the C
+library of section 28. Swift imports the C interface directly — no FFI shim — so it reads and writes what the C
+interface does, and reads exactly the files JavaScript, .NET, Python, C, Java and Go read.
 
-> **Work in progress.** This is reading; writing and packaging follow. The package is the development one in this
+> **Work in progress.** Reading is complete; writing covers new files so far (appends/updates and packaging follow).
+> The package is the development one in this
 > repository, built against the C library here (`swift test` with `-Xlinker -L…` naming the built library, or the
 > Docker loop in [swift/README.md](../swift/README.md)). The published package — a binary XCFramework for Apple
 > platforms, in its own repository — is a release-time matter.
@@ -8749,4 +8750,33 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
   entry through a test-only C shim; a public built-in-roots `verifyPublisher` on the binding, as the other libraries
   expose, is a tracked follow-up.
 
-Writing comes next.
+### Writing a new file
+
+```swift
+import Jazmin
+
+let options = CreateOptions(
+    columns: [
+        JazminColumn(name: "id", type: .int, nullable: false, index: ["sorted"]),
+        JazminColumn(name: "name", type: .string, index: ["trigram", "sorted"]),
+    ],
+    metadata: ["title": .string("People")]
+)
+let writer = try JazminWriter.create(path: "people.jzm", options: options)
+try writer.rows(arrowIPC)                           // a piece, or the whole, of an Arrow IPC stream of rows
+try writer.file(FileSpec(path: "logo.svg", type: "image/svg+xml"), bytes: logoBytes)   // store a file (section 20)
+let written = try writer.finish()                   // writes the file; written[0].rowCount, etc.
+```
+
+- **`JazminWriter.create(path:options:)`** begins a new file; **`rows(_:table:how:)`** adds a table's rows as the
+  bytes of an **Arrow IPC stream** (the package depends on no Arrow library, so your Arrow library makes them — the
+  write side of how `query` hands rows back); **`file(_:bytes:)`** stores a file in the document; **`finish()`** does
+  the work and returns what was written. **Nothing is at the path until `finish`** — giving the writer up (`close()`,
+  or letting it drop) leaves the path untouched.
+- **Options are Swift structs.** `CreateOptions` takes `columns` (or `tables:` for several named tables), `sortedBy`,
+  `metadata`, `chunkRows`, `codec`, `kdfIterations`, and `key`/`password` to encrypt the file. A `JazminColumn` names
+  its `type`, `nullable`, `description`, and the `index` kinds to build; a `list` or `object` column carries its item
+  or fields as `children`. `JazminValue` is the JSON a file's metadata holds.
+- **Proved against the suite's `write` level** (118 checks: every type, nested columns, column and sort order,
+  metadata and indexes, many tables, stored files, encryption, and the cases a writer must refuse), read back through
+  the reader. Appends and updates (`sequences`) and CSV-vector writing come next.
