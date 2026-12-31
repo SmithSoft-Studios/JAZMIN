@@ -144,7 +144,13 @@ format or crypto change.**
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 
 **Parallel (agentic, no parity gate):** ~~**J-8** schema + codegen~~ ✅ done (JSON Schema on all six surfaces; codegen
-stays the JS CLI); **#305 item 3** file versions — design note first (format change).
+stays the JS CLI); **#305 item 3** file versions — design note first (format change, design PR open). **#670 native
+command-line tool** over the Rust core (`rust/jazmin-cli`, binary `jazmin`): design in `docs/design/cli.md`; the read
+surface is built (`inspect`, `schema`, `query`, `count`, `verify`, `check`, `keygen`; JSON out; secrets from
+file/env/stdin never argv; exit code = the C status). The description a file gives is now built once in the core
+(`jazmin::describe`), shared by the C bindings and the tool. The write surface (create/append/update/convert, change
+files, stored files, locks, key rotation) and a conformance entry (the tool as another writer in the cross-read)
+follow. No format or crypto change.
 
 ## Renderer fixes in 1.8.4 (1.7.7)
 

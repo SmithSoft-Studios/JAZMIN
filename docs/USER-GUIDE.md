@@ -6841,6 +6841,43 @@ account: one value's rows lie in about 49 chunk(s), about 4,708 KB to read (inde
   were written with partitions mixed; `write()` with `regroup: true` avoids
   that from the start (section 15.5).
 
+### 25.2 The native tool, built on the core (work in progress)
+
+The npm `jazmin` above needs Node. A **single native tool**, also called `jazmin`, is being built on the Rust core
+(`rust/jazmin-cli`, issue `#670`): one binary that drives every operation, with no runtime to install, for agents and
+scripts. It runs the same implementation as the C, Python, Java, Go, Swift and C++ bindings, so the files it writes are
+read by all of them. It is built from the repository today; the owner releases the per-platform binaries later.
+
+This first slice is the read surface:
+
+```bash
+jazmin inspect <file> [--what file|files|locks|masked|access|package|shapes]
+jazmin schema  <file> [--table T]
+jazmin query   <file> [--filter JSON] [--select a,b] [--offset N] [--limit N] [--reverse] [--format jsonl|json|csv] [--table T]
+jazmin count   <file> [--filter JSON] [--table T]
+jazmin verify  <file>          # who published it, and that it is unchanged
+jazmin check   <file> [--quick] # that every section is intact
+jazmin keygen  [--access]      # a new key, or an access key from an owner key
+```
+
+It prints JSON on stdout, so an agent can parse it directly. Two things differ from the npm tool on purpose:
+
+- **Secrets are never on the command line** (an argument is world-readable through `ps` and `/proc`). A key, password
+  or unlock token comes from a file, an environment variable or stdin: `--key-file PATH`, `--key-env NAME` or
+  `--key-stdin` (and the same for `--password-*`, `--unlock-token-*`, and `--owner-key-*` for `keygen --access`). At
+  most one secret may come from stdin. `keygen` is the only command that prints a secret.
+- **The exit code is the kind of failure,** so a script can branch without reading the message: `0` success, `1`
+  format, `2` key, `3` unlock-required, `4` access-expired, `5` file-locked, `6` validation, `7` unsupported, `8` io,
+  and `64` for a usage error. With a failure it also prints `{"error":{"status":N,"kind":"...","message":"..."}}`.
+
+```bash
+export OWNER="$(cat owner.key)"
+jazmin query statements.jzm --key-env OWNER --filter '{"account":"ACC-100250"}' --select at,amount --limit 20
+```
+
+The write surface (create, append, update, convert, change files, stored files, locks, key rotation) is being added
+next.
+
 ## 26. Publisher signatures: who published a file
 
 A file can carry a **publisher signature** (spec 6.9): proof of which company or sole trader published it, checked
