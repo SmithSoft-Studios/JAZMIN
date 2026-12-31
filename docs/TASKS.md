@@ -98,14 +98,23 @@ approved 2026-12-30) is now a package. `swift/` is a SwiftPM package on the C in
 `jazmin.h`, a `Jazmin` target — carrying `JazminError` (a `Kind` struct of statics, not an enum, so a status from a
 newer core round-trips) and `JazminReader`'s open/close/`deinit` lifetime. **Step 2, reading:** `JazminReader` opens
 from a path or bytes with `OpenOptions` (key/password/unlock-token/`now`/access-state) and gives `query` (rows as an
-Arrow IPC stream via `JazminStream`), `count`, `describe`, `exportCSV`, `export`, `row`/`rows` and `shapeSchema`, with a
-typed `Query`; read against the published interop fixtures (plain/key/password), USER-GUIDE §33. Writing, then
-packaging, follow; decoding the query's Arrow stream into typed values and the shared conformance suite are the next
-reading slice. `.github/workflows/swift.yml` builds the C library on a macOS runner, gives the dylib an `@rpath` install
-name, and runs `swift test` linking it. Develops here against the monorepo's core and fixtures, like every other
-binding; the published package (a binary XCFramework in its own repository, decisions 1–2) is a release-time matter. The
-platform-neutral bulk also builds and tests on Linux in the official Swift container (`swift/README.md`), the local loop
-while the owner's desk is Windows. **New binding over the existing C interface — no format or crypto change.**
+Arrow IPC stream via `JazminStream`), `count`, `describe`, `exportCSV`, `export`, `row`/`rows`, `verify` and
+`shapeSchema`, with a typed `Query`; read against the published interop fixtures (plain/key/password), USER-GUIDE §33.
+**Step 2b, the shared conformance suite (reading):** the package now reads exactly what the other libraries read. The
+conformance suite's `plain`, `query` and `encrypted` levels pass **in full** through the package (`ConformanceTests`),
+and the `shared` level's data-reading cases pass too; its access-control views (`access`, `locks`, `masked`), export
+shapes and the one lock a case opens are recorded as deferred and wait for the next slice. Rows come back as Arrow IPC
+bytes and are decoded by a small, test-only Arrow IPC reader (`swift/Tests/JazminTests/ArrowIPC.swift`), scoped to the
+physical types JAZMIN writes — **decision 7**: Apache Arrow's Swift library does not read Timestamp, List or Struct
+(the Arrow v27.0.0 implementation-status matrix leaves those Swift cells blank, and JAZMIN uses all three), so it
+cannot stand in, and nothing of the reader ships in the package (rows stay raw Arrow IPC `Data`). Writing, then
+packaging, follow; the remaining reading (`files`, `signed`, `merged` — locks/unlock, masked columns, stored files,
+`verify-publisher`) is the next slice. `.github/workflows/swift.yml` builds the C library on a macOS runner, gives the
+dylib an `@rpath` install name, and runs `swift test` linking it. Develops here against the monorepo's core and
+fixtures, like every other binding; the published package (a binary XCFramework in its own repository, decisions 1–2)
+is a release-time matter. The platform-neutral bulk also builds and tests on Linux in the official Swift container
+(`swift/README.md`), the local loop while the owner's desk is Windows. **New binding over the existing C interface — no
+format or crypto change.**
 
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 

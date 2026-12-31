@@ -240,6 +240,11 @@ a phone's memory limits).
    never in this repository.
 7. **Arrow for the tests:** Apache Arrow's Swift library as a **test/example** dependency if it reads every type the
    suite has; otherwise a small IPC reader in the test target only, never shipped. Settled by the build check in the
-   first PR.
+   first PR. **Resolved (step 2b): a small IPC reader in the test target.** Apache Arrow's Swift library does not read
+   three of the types the core writes — the Arrow v27.0.0 implementation-status matrix leaves Swift's Timestamp, List
+   and Struct cells blank, while every other language (C++, Java, Go, Rust, JS, C#) has them — and JAZMIN writes all
+   three (datetimes, and nested list and object columns). So `swift/Tests/JazminTests/ArrowIPC.swift` decodes the Arrow
+   IPC bytes for the tests, scoped to exactly the physical types JAZMIN emits; it ships in nothing, and the package
+   still depends on no Arrow library (rows stay raw Arrow IPC `Data`).
 
 Nothing is built until these are settled in the issue.

@@ -76,8 +76,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   JSON or XML text), `row`/`rows` (a stored row, or a window of live rows, as Arrow IPC) and `shapeSchema`. A typed
   `Query` mirrors the query every library takes (`filter`, `select`, `offset`, `limit`, `reverse`, masked-merge,
   reveal). Errors throw a typed `JazminError`. Read against the published interop fixtures (plain, key and password
-  files), with [USER-GUIDE §33](docs/USER-GUIDE.md) as the guide. Decoding the query's Arrow stream into typed values
-  and the shared conformance suite come in the next slice. **No format or crypto change.**
+  files), with [USER-GUIDE §33](docs/USER-GUIDE.md) as the guide. **No format or crypto change.**
+- **Swift: the shared conformance suite, reading (`#571`, step 2b, work in progress).** The binding now reads exactly
+  what the other libraries read, proved the same way. The conformance suite's `plain`, `query` and `encrypted` levels
+  pass **in full** through the package (`swift/Tests/JazminTests/ConformanceTests.swift`), and the `shared` level's
+  data-reading cases pass too; its access-control views (`access`, `locks`, `masked`), export shapes and the one lock a
+  case opens are recorded as deferred and wait for the next slice. A `verify` call (`jazmin_verify`) was added so the
+  `read-all` and `verify` cases run. A query's rows come back as Arrow IPC bytes, which the suite compares as values, so
+  the tests decode them with a small Arrow IPC reader that lives only in the test target (`ArrowIPC.swift`) and is
+  scoped to the physical types JAZMIN writes (Int64, Float64, Bool, Utf8, Binary, Timestamp, List, Struct). **Decision
+  7:** Apache Arrow's own Swift library cannot stand in — the Arrow v27.0.0 implementation-status matrix leaves Swift's
+  Timestamp, List and Struct cells blank, and JAZMIN uses all three — so the package keeps depending on no Arrow library
+  and gives rows as raw Arrow IPC `Data`. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

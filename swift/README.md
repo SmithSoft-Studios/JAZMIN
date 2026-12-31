@@ -7,8 +7,10 @@ This is the **development** package. It builds the binding against the C library
 monorepo's CI can prove it against the same core and fixtures as every other binding. The **published** package —
 carrying a prebuilt XCFramework for Apple platforms, in its own repository — is a separate, release-time matter.
 
-> **Status:** foundation slice (#571). The package, the C module, and the error and lifetime types are in place and
-> tested. Reading a file's rows comes next, then writing.
+> **Status:** reading (#571). The package opens files and reads them — `query` (rows as an Arrow IPC stream), `count`,
+> `describe`, `export`/`exportCSV`, `row`/`rows`, `verify` and `shapeSchema` — and passes the shared conformance suite's
+> `plain`, `query` and `encrypted` levels in full, with the `shared` level's data reads too. Writing comes next, then
+> packaging.
 
 ## Building and testing from a checkout
 
@@ -40,15 +42,22 @@ run on CI.
 # Build the Linux C library (keep the heavy target dir off a Windows bind mount — it is far slower there):
 docker run --rm -e CARGO_TARGET_DIR=/ct -v "$PWD":/w -w /w/rust rust:latest \
   bash -c "cargo build --release --package jazmin-c && cp /ct/release/libjazmin_c.so /w/rust/target/release/"
-# Then test in a Swift container:
-docker run --rm -v "$PWD":/w -w /w/swift swift:5.9 bash -c '
+# Then test in a Swift container. Use swift:latest, not an older tag: the glibc the two images carry must match (a
+# rust:latest .so needs glibc 2.38+, which swift:latest (Ubuntu 24.04) has but swift:5.9 (22.04) does not):
+docker run --rm -v "$PWD":/w -w /w/swift swift:latest bash -c '
   cp ../rust/jazmin-c/include/jazmin.h Sources/CJazmin/jazmin.h &&
   swift test --scratch-path /tmp/build \
     -Xlinker -L/w/rust/target/release -Xlinker -rpath -Xlinker /w/rust/target/release'
 ```
 
+On a Windows host prefix each `docker run` with `MSYS_NO_PATHCONV=1` (from Git Bash), so the `-w /w/...` paths are not
+rewritten, and use the checkout's absolute path in place of `"$PWD"`.
+
 ## Layout
 
 - `Sources/CJazmin/` — the C interface as a Swift module (a module map; the header is copied in, not committed).
 - `Sources/Jazmin/` — the Swift API.
-- `Tests/JazminTests/` — the tests.
+- `Tests/JazminTests/` — the tests, including the shared conformance suite (`ConformanceTests.swift`). The suite
+  compares decoded cell values, so the tests decode the query's Arrow IPC with a small reader kept to the test target
+  (`ArrowIPC.swift`); the package itself depends on no Arrow library and hands rows back as raw Arrow IPC `Data`, for
+  the caller's Arrow library to read.

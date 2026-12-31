@@ -1,0 +1,437 @@
+import XCTest
+import Foundation
+@testable import Jazmin
+
+// The shared conformance suite (spec/conformance), through the Swift package. A case names a file, how to open it, one
+// thing to do, and the result that must come back; the suite is language-neutral JSON, so this runs the same cases the
+// Rust core, the C interface, Java, Go and the others run. Rows come back as Arrow IPC bytes and are decoded by the
+// test-only reader in ArrowIPC.swift, then read as the suite writes them (README, "Values").
+//
+// This step covers the reading operations the package can do now: open, count, describe, find/rows, get, verify and
+// read-all. The plain, query and encrypted levels pass in full. The shared level's data-reading cases pass too; its
+// access-control views (access, locks, masked), export shapes and the one lock a case opens wait for the next slice
+// (locks, masked columns, stored files, verify-publisher), and are recorded as deferred rather than run. An operation
+// the suite grows that is neither supported nor deferred fails the run, so nothing new slips through unnoticed.
+final class ConformanceTests: XCTestCase {
+    // Operations this slice performs.
+    static let supported: Set<String> = ["open", "count", "describe", "find", "rows", "get", "verify", "read-all"]
+    // Operations a later slice will perform; recorded as deferred here, not run.
+    static let deferred: Set<String> = [
+        "send", "access", "locks", "masked", "shapes", "package", "files", "actions",
+        "shape", "merged", "read-file", "read-file-range", "verify-publisher",
+    ]
+
+    func testPlainLevel() throws { try runLevel("plain") }
+    func testQueryLevel() throws { try runLevel("query") }
+    func testEncryptedLevel() throws { try runLevel("encrypted") }
+    func testSharedLevel() throws { try runLevel("shared") }
+
+    // MARK: - Running a level
+
+    private func runLevel(_ level: String) throws {
+        let dir = specRoot() + "/conformance/cases/" + level
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir)
+            .filter { $0.hasSuffix(".json") }.sorted()
+        XCTAssertFalse(files.isEmpty, "no case files in \(dir)")
+
+        var ran = 0, deferredCount = 0
+        var failures: [String] = []
+        for file in files {
+            let doc = try JSONValue.parse(readText(dir + "/" + file))
+            for rawCase in doc.member("cases")?.array ?? [] {
+                let c = try resolve(rawCase)
+                let id = c.member("id")?.string ?? "?"
+                let op = c.member("do")?.member("op")?.string ?? "open"
+                let opensLock = (c.member("open")?.member("unlock")) != nil
+                if Self.deferred.contains(op) || opensLock {
+                    deferredCount += 1
+                    continue
+                }
+                guard Self.supported.contains(op) else {
+                    failures.append("\(id): unknown op \(op)")
+                    continue
+                }
+                let fixtures = c.member("files")?.array?.compactMap { $0.string } ?? []
+                for (i, fixture) in fixtures.enumerated() {
+                    ran += 1
+                    // Each file is opened by path and from memory in turn; both must give the same result.
+                    if let why = check(c, fixture: fixture, fromMemory: i % 2 == 1) {
+                        failures.append("\(id) [\(fixture)]: \(why)")
+                    }
+                }
+            }
+        }
+        print("Swift conformance level \(level): \(ran) checks run, \(deferredCount) deferred, \(failures.count) failed")
+        XCTAssertTrue(failures.isEmpty, "level \(level):\n" + failures.joined(separator: "\n"))
+    }
+
+    /// Why a case fails for one file, or nil when it passes.
+    private func check(_ c: JSONValue, fixture: String, fromMemory: Bool) -> String? {
+        let expect = c.member("expect") ?? .object([])
+        let wantError = expect.member("error")?.string
+        let errorIfAny = expect.member("errorIfAny")?.string
+        do {
+            let actual = try perform(c, path: specRoot() + "/fixtures/" + fixture, fromMemory: fromMemory)
+            if errorIfAny != nil { return nil } // the file was sound this time, which is allowed
+            if let want = wantError { return "expected a \(want) error, got \(actual.serialized())" }
+            if let describe = expect.member("describe") {
+                // Compared only on the members the case lists.
+                guard case .object(let wanted) = describe, let got = actual.member("describe") else {
+                    return "describe shape"
+                }
+                for (name, value) in wanted where !same(value, got.member(name) ?? .null) {
+                    return "describe.\(name): expected \(value.serialized()), got \((got.member(name) ?? .null).serialized())"
+                }
+                return nil
+            }
+            return same(expect, actual) ? nil : "expected \(expect.serialized()), got \(actual.serialized())"
+        } catch let e as JazminError {
+            let got = kindName(e)
+            if let want = wantError ?? errorIfAny {
+                return got == want ? nil : "\(got) error: \(e) (expected a \(want) error)"
+            }
+            return "\(got) error: \(e)"
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    // MARK: - One operation
+
+    private func perform(_ c: JSONValue, path: String, fromMemory: Bool) throws -> JSONValue {
+        let doIt = c.member("do") ?? .object([])
+        let op = doIt.member("op")?.string ?? "open"
+        let name = c.member("table")?.string ?? doIt.member("table")?.string
+        let options = try openOptions(c.member("open") ?? .object([]))
+
+        let reader: JazminReader
+        if fromMemory {
+            reader = try JazminReader(data: fixtureBytes(path), options: options)
+        } else {
+            reader = try JazminReader(path: path, options: options)
+        }
+        defer { reader.close() }
+
+        switch op {
+        case "open":
+            return .object([])
+        case "count":
+            let filter = doIt.member("filter")?.serialized()
+            let n = try reader.count(table: name, filter: filter)
+            return .object([("count", .int(Int64(n)))])
+        case "describe":
+            _ = try reader.count(table: name) // a named table that is not there is a validation error, as for a query
+            return .object([("describe", try describe(reader, table: name))])
+        case "find", "rows":
+            let stream = try reader.query(query(doIt), table: name)
+            defer { stream.close() }
+            let rows = try canonicalRows(reader, table: name, bytes: try stream.readAll())
+            return .object([("rows", .array(rows))])
+        case "get":
+            let row = doIt.member("row")?.intValue ?? 0
+            let rows = try canonicalRows(reader, table: name, bytes: try reader.row(at: UInt64(row), table: name))
+            return .object([("row", rows.first ?? .null)])
+        case "verify":
+            let result = try JSONValue.parse(reader.verify())
+            return .object([("verify", .object([("checkedBy", result.member("checkedBy") ?? .null)]))])
+        case "read-all":
+            let file = try JSONValue.parse(reader.describe(.file))
+            for table in file.member("tables")?.array ?? [] {
+                let stream = try reader.query(Query(), table: table.member("name")?.string)
+                _ = try stream.readAll()
+                stream.close()
+            }
+            _ = try reader.verify()
+            return .object([])
+        default:
+            throw ConformanceError.unsupported(op)
+        }
+    }
+
+    // MARK: - Rows
+
+    private func canonicalRows(_ reader: JazminReader, table: String?, bytes: [UInt8]) throws -> [JSONValue] {
+        let columns = try tableColumns(reader, table: table)
+        let (names, rows) = try decodeArrow(bytes)
+        return try rows.map { row in
+            var pairs: [(String, JSONValue)] = []
+            for (i, name) in names.enumerated() {
+                guard let column = columns[name] else { throw ConformanceError.decode("no column \(name)") }
+                pairs.append((name, try canonical(row[i], column)))
+            }
+            return .object(pairs)
+        }
+    }
+
+    /// A value as the suite writes it (spec 10.1, README "Values"), read as its JAZMIN column type.
+    private func canonical(_ value: Physical, _ column: JZColumn) throws -> JSONValue {
+        if case .null = value { return .null }
+        switch column.type {
+        case "int":
+            if case .int(let v) = value { return .string(String(v)) }
+        case "float":
+            if case .double(let d) = value {
+                if d.isNaN { return .string("NaN") }
+                if d.isInfinite { return .string(d < 0 ? "-Infinity" : "Infinity") }
+                return .double(d)
+            }
+        case "bool":
+            if case .bool(let b) = value { return .bool(b) }
+        case "string", "decimal":
+            if case .text(let t) = value { return .string(t) }
+        case "datetime":
+            if case .timestamp(let ms) = value { return .string(momentText(ms)) }
+        case "binary":
+            if case .binary(let bytes) = value { return .string(Data(bytes).base64EncodedString()) }
+        case "json":
+            if case .text(let t) = value { return try JSONValue.parse(t) }
+        case "list":
+            if case .list(let items) = value, let item = column.item {
+                return .array(try items.map { try canonical($0, item) })
+            }
+        case "object":
+            if case .object(let dict) = value, let fields = column.fields {
+                return .object(try fields.map { ($0.name, try canonical(dict[$0.name] ?? .null, $0)) })
+            }
+        default:
+            break
+        }
+        throw ConformanceError.decode("a \(column.type) column held the wrong kind of value")
+    }
+
+    // MARK: - describe
+
+    private func describe(_ reader: JazminReader, table name: String?) throws -> JSONValue {
+        let file = try JSONValue.parse(reader.describe(.file))
+        let tables = file.member("tables")?.array ?? []
+        guard let table = (name == nil ? tables.first : tables.first { $0.member("name")?.string == name }) else {
+            throw ConformanceError.decode("no table")
+        }
+        let indexes = (table.member("indexes")?.array ?? [])
+            .map { "\($0.member("column")?.string ?? ""):\($0.member("kind")?.string ?? "")" }
+            .sorted().map { JSONValue.string($0) }
+        var pairs: [(String, JSONValue)] = [
+            ("tables", .array(tables.map { .string($0.member("name")?.string ?? "") })),
+            ("table", .string(table.member("name")?.string ?? "")),
+            ("columns", .array((table.member("columns")?.array ?? []).map { columnOf($0) })),
+            ("indexes", .array(indexes)),
+            ("sortedBy", table.member("sortedBy") ?? .array([])),
+        ]
+        if let sort = table.member("sort")?.array, !sort.isEmpty {
+            pairs.append(("sort", .array(sort.map { key in
+                .object([
+                    ("column", key.member("column") ?? .null),
+                    ("nocase", key.member("nocase") ?? .bool(false)),
+                    ("natural", key.member("natural") ?? .bool(false)),
+                ])
+            })))
+        }
+        pairs.append(("rowCount", table.member("rowCount") ?? .int(0)))
+        pairs.append(("metadata", file.member("metadata") ?? .object([])))
+        pairs.append(("readerFeatures", sortedStrings(file.member("readerFeatures"))))
+        pairs.append(("writerFeatures", sortedStrings(file.member("writerFeatures"))))
+        pairs.append(("encrypted", file.member("encrypted") ?? .bool(false)))
+        if let kdf = file.member("kdfIterations") { pairs.append(("kdfIterations", kdf)) }
+        return .object(pairs)
+    }
+
+    private func columnOf(_ column: JSONValue) -> JSONValue {
+        var pairs: [(String, JSONValue)] = [
+            ("name", column.member("name") ?? .null),
+            ("type", column.member("type") ?? .null),
+            ("nullable", column.member("nullable") ?? .bool(false)),
+        ]
+        if let item = column.member("item") { pairs.append(("item", columnOf(item))) }
+        if let fields = column.member("fields")?.array { pairs.append(("fields", .array(fields.map { columnOf($0) }))) }
+        return .object(pairs)
+    }
+
+    private func sortedStrings(_ value: JSONValue?) -> JSONValue {
+        .array((value?.array ?? []).compactMap { $0.string }.sorted().map { JSONValue.string($0) })
+    }
+
+    // MARK: - The table's columns, as JAZMIN types
+
+    private func tableColumns(_ reader: JazminReader, table name: String?) throws -> [String: JZColumn] {
+        _ = try reader.count(table: name) // a named table that is not there is a validation error
+        let file = try JSONValue.parse(reader.describe(.file))
+        let tables = file.member("tables")?.array ?? []
+        guard let table = (name == nil ? tables.first : tables.first { $0.member("name")?.string == name }),
+              let columns = table.member("columns")?.array else {
+            throw ConformanceError.decode("no columns")
+        }
+        var map: [String: JZColumn] = [:]
+        for column in columns {
+            let jz = JZColumn(column)
+            map[jz.name] = jz
+        }
+        return map
+    }
+
+    // MARK: - A query from a case's "do"
+
+    private func query(_ doIt: JSONValue) -> Query {
+        var q = Query()
+        if let filter = doIt.member("filter") { q.filter = filter.serialized() }
+        if let select = doIt.member("select")?.array { q.select = select.compactMap { $0.string } }
+        if let offset = doIt.member("offset")?.intValue { q.offset = Int(offset) }
+        if let limit = doIt.member("limit")?.intValue { q.limit = Int(limit) }
+        if case .bool(true)? = doIt.member("reverse") { q.reverse = true }
+        return q
+    }
+
+    // MARK: - Open options from a case's "open"
+
+    private func openOptions(_ open: JSONValue) throws -> OpenOptions {
+        var options = OpenOptions()
+        options.key = open.member("key")?.string
+        options.password = open.member("password")?.string
+        options.unlockToken = open.member("unlockToken")?.string
+        // The suite only reads, so it keeps no record of a key's last use (README, "The clock").
+        options.accessState = .none
+        if let now = open.member("now")?.string {
+            options.now = Date(timeIntervalSince1970: Double(isoToMillis(now)) / 1000.0)
+        }
+        return options
+    }
+
+    // MARK: - $ref resolution
+
+    private func resolve(_ value: JSONValue) throws -> JSONValue {
+        switch value {
+        case .object(let pairs):
+            if pairs.count == 1, pairs[0].0 == "$ref", case .string(let ref) = pairs[0].1 {
+                let parts = ref.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+                var doc = try JSONValue.parse(readText(specRoot() + "/" + String(parts[0])))
+                if parts.count > 1 {
+                    for token in parts[1].split(separator: "/", omittingEmptySubsequences: true) {
+                        let key = token.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+                        if let i = Int(key), case .array(let items) = doc {
+                            doc = items[i]
+                        } else {
+                            doc = doc.member(key) ?? .null
+                        }
+                    }
+                }
+                return doc
+            }
+            return .object(try pairs.map { ($0.0, try resolve($0.1)) })
+        case .array(let items):
+            return .array(try items.map { try resolve($0) })
+        default:
+            return value
+        }
+    }
+
+    // MARK: - Error kinds
+
+    private func kindName(_ error: JazminError) -> String {
+        let names: [(JazminError.Kind, String)] = [
+            (.format, "format"), (.key, "key"), (.unlockRequired, "unlock-required"),
+            (.accessExpired, "access-expired"), (.fileLocked, "file-locked"), (.validation, "validation"),
+            (.unsupported, "unsupported"), (.io, "io"), (.internal, "internal"), (.closed, "closed"),
+        ]
+        return names.first { $0.0 == error.kind }?.1 ?? "status \(error.kind.rawValue)"
+    }
+
+    // MARK: - Files
+
+    private func specRoot() -> String {
+        ProcessInfo.processInfo.environment["JAZMIN_SPEC"] ?? "../spec"
+    }
+
+    private func readText(_ path: String) throws -> String {
+        try String(contentsOfFile: path, encoding: .utf8)
+    }
+
+    private func fixtureBytes(_ path: String) throws -> [UInt8] {
+        [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
+    }
+}
+
+// MARK: - A JAZMIN column type
+
+/// A column's JAZMIN type, as describe gives it: the type name and, for a list or an object, its parts.
+final class JZColumn {
+    let name: String
+    let type: String
+    let item: JZColumn?
+    let fields: [JZColumn]?
+
+    init(_ value: JSONValue) {
+        name = value.member("name")?.string ?? ""
+        type = value.member("type")?.string ?? "string"
+        item = value.member("item").map { JZColumn($0) }
+        fields = value.member("fields")?.array.map { $0.map { JZColumn($0) } }
+    }
+}
+
+enum ConformanceError: Error, CustomStringConvertible {
+    case unsupported(String)
+    case decode(String)
+    var description: String {
+        switch self {
+        case .unsupported(let op): return "unsupported op \(op)"
+        case .decode(let why): return "decode: \(why)"
+        }
+    }
+}
+
+// MARK: - Times, without a locale or a time zone
+
+/// A moment as the suite writes it: `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds). Computed from the epoch directly,
+/// so it does not depend on Foundation's calendar or the machine's locale or time zone.
+func momentText(_ ms: Int64) -> String {
+    var days = Int(ms / 86_400_000)
+    var rest = Int(ms % 86_400_000)
+    if rest < 0 { rest += 86_400_000; days -= 1 }
+    let millis = rest % 1000
+    let secondOfDay = rest / 1000
+    let (year, month, day) = civilFromDays(days)
+    func pad(_ n: Int, _ width: Int) -> String {
+        let s = String(n)
+        return s.count >= width ? s : String(repeating: "0", count: width - s.count) + s
+    }
+    return "\(pad(year, 4))-\(pad(month, 2))-\(pad(day, 2))T"
+        + "\(pad(secondOfDay / 3600, 2)):\(pad((secondOfDay % 3600) / 60, 2)):\(pad(secondOfDay % 60, 2))"
+        + ".\(pad(millis, 3))Z"
+}
+
+/// Parses `YYYY-MM-DDTHH:MM:SS(.mmm)?Z` to milliseconds since 1970 (the inverse of `momentText`, for a case's `now`).
+func isoToMillis(_ text: String) -> Int64 {
+    let bytes = Array(text.utf8) // the format is ASCII; read fixed positions
+    func number(_ from: Int, _ count: Int) -> Int {
+        var v = 0
+        for i in 0..<count where from + i < bytes.count { v = v * 10 + Int(bytes[from + i]) - 48 }
+        return v
+    }
+    let year = number(0, 4), month = number(5, 2), day = number(8, 2)
+    let hour = number(11, 2), minute = number(14, 2), second = number(17, 2)
+    var millis = 0
+    if bytes.count > 19, bytes[19] == 0x2E { millis = number(20, 3) }
+    let days = daysFromCivil(year, month, day)
+    return Int64(days) * 86_400_000 + Int64(hour * 3600 + minute * 60 + second) * 1000 + Int64(millis)
+}
+
+// Howard Hinnant's calendar algorithms: days since 1970-01-01 to and from a civil date.
+private func civilFromDays(_ days: Int) -> (year: Int, month: Int, day: Int) {
+    let z = days + 719468
+    let era = (z >= 0 ? z : z - 146096) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = mp < 10 ? mp + 3 : mp - 9
+    return (month <= 2 ? y + 1 : y, month, day)
+}
+
+private func daysFromCivil(_ year: Int, _ month: Int, _ day: Int) -> Int {
+    let y = month <= 2 ? year - 1 : year
+    let era = (y >= 0 ? y : y - 399) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
