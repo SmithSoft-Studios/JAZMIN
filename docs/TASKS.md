@@ -144,7 +144,11 @@ format or crypto change.**
 **Phase 4 — root key** (#191): design and H-33/H-34 now; ceremony after Phases 1–3 and the external review (**S-4**).
 
 **Parallel (agentic, no parity gate):** ~~**J-8** schema + codegen~~ ✅ done (JSON Schema on all six surfaces; codegen
-stays the JS CLI); **#305 item 3** file versions — design note first (format change, design PR open). **#670 native
+stays the JS CLI); **#305 item 3** file versions — **design PR open** (#675): `docs/design/versions.md` + normative
+text in `docs/rfc/draft-jazmin-format-03.md` §6.1/§11.2/§11.3 and the proto. Scope chosen by the owner (Option B):
+`versions()` + open "as of", backed by two optional `Header` fields (`previous`, `note`); **no implementation, no
+crypto, no format-version bump**; row-level tamper-evidence deliberately out of scope. Build only after approval.
+**#670 native
 command-line tool** over the Rust core (`rust/jazmin-cli`, binary `jazmin`): design in `docs/design/cli.md`; the read
 surface is built (`inspect`, `schema`, `query`, `count`, `verify`, `check`, `keygen`; JSON out; secrets from
 file/env/stdin never argv; exit code = the C status). The description a file gives is now built once in the core

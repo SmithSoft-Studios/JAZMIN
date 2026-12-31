@@ -33,6 +33,8 @@ message Header {
   FilesInfo files = 9;                 // embedded files, if any
   AccessInfo access = 10;              // access-controlled files
   repeated SectionRef deltas = 11;     // append deltas (Delta), oldest first
+  uint64 previous = 12;                // offset of the previous version's trailer (11.3); 0 on version 0
+  string note = 13;                    // optional note for this version (11.3); "" = none
 }
 
 // Random 32-byte secrets, one per keyring group (spec 7.3).
