@@ -444,6 +444,8 @@ The header section (`header`) holds a `Header` message:
 
 - `reader_features` and `writer_features` (12).
 - `created`, and `modified` / `append_count` for appended files (11.2).
+- `previous` and `note`: the version chain and this version's optional note
+  (11.3). Both are optional (12); a reader that does not use them ignores them.
 - `metadata`: a free-form JSON object, as text, for application data. In an
   encrypted file it is encrypted with the rest of the header.
 - `tables`: at least one `Table` (6.2).
@@ -2780,11 +2782,16 @@ opened.
 7. when stored files changed, the new contents' blocks and new file
    directories (6.8);
 8. a new header with `append_count` = *s*, `modified`, the updated counts,
-   indexes, deletes and the deltas; the signature (access-controlled files);
-   and a new trailer.
+   indexes, deletes and the deltas; `previous` set to the offset at which the
+   current trailer begins (the file's length before this append, minus 44), and
+   `note` set to the note the caller gave for this version, if any (11.3); the
+   signature (access-controlled files); and a new trailer.
 
 The previous header and trailer become unused bytes, which a compaction
-removes.
+removes. A writer MAY omit `previous`; a reader then enumerates the older
+versions by the backward scan (11.3), so omitting it never makes a version
+unreadable. A full write (11.1) and a compaction write no `previous` (there is
+no earlier version in the file).
 
 An append MAY give objects of nested columns new fields at their end (5.4):
 the new header (or, for a restricted column group, a new definitions
@@ -2850,6 +2857,48 @@ without writing (a dry run), need no lock.
 **Compaction** is a full rewrite with no changes. It drops deleted rows and
 unused bytes, merges segments, and re-locks access-controlled files with
 fresh secrets. The result has `append_count` 0 and the APPENDED flag clear.
+
+### 11.3. Versions
+
+Because an append leaves every earlier version's bytes in place (11.2), a file
+holds all of its versions. Version 0 is the full write (11.1); version *k* is
+the file after *k* appends, and the newest version's number is its header's
+`append_count`. Two optional header fields (6.1) describe the chain:
+
+- `previous`: the absolute offset of the previous version's trailer (4.2), or
+  0/absent on version 0.
+- `note`: an optional free-form note for that version.
+
+**Enumerating versions.** A reader lists them newest first:
+
+1. Begin at the trailer at the end of the file; for a file with the APPENDED
+   flag whose last bytes are not a valid trailer, begin at the most recent
+   valid trailer found by the backward scan (11.2). Read its header: this is
+   the newest version, numbered by its `append_count`.
+2. Record the version: its number, its write time (`modified` for an appended
+   version, `created` for version 0), its `note` if any, and each table's row
+   count.
+3. If the header's `previous` is non-zero, it MUST name a valid trailer (4.2)
+   that lies wholly before this version's header; read that trailer and its
+   header and repeat from step 2.
+4. If `previous` is absent but `append_count` is greater than 0, the older
+   versions were written without `previous`. The reader MUST find the next
+   older valid trailer by the backward scan (11.2) and continue. Files in
+   formats 1.0 … 1.7.x take this path for every version, so enumeration never
+   depends on `previous`.
+
+A reader MAY stop once it has the versions requested.
+
+**Opening as of a version.** A reader MAY open the file as of version *k*: it
+finds that version's trailer (by the walk or the scan above) and uses it as the
+file's trailer, so it reads that version's header and only the sections that
+version named. The rows, deletes, indexes, stored files and metadata are those
+of version *k*; nothing appended later is visible. As of the newest version is
+the same as opening normally; a *k* past the newest, or negative, is a
+validation error. Opening as of a version grants no visibility the key does not
+already have: in an access-controlled file a key not yet granted at version *k*
+(its slot is absent from that version) gets the ordinary access error, and
+revocation still applies to new versions only (13).
 
 ## 12. Features and Extensibility
 
