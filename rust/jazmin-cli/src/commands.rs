@@ -2,10 +2,14 @@
 //! the core, and prints JSON (a bare key, for `keygen`). Output shapes match `jazmin::describe`, so the tool and the
 //! C bindings agree.
 
-use jazmin::{describe, generate_access_key, generate_key, value_text, verify_publisher, write_csv, Json, PublisherOptions, Query, Reader, Rows};
+use jazmin::{
+    append, compact, describe, generate_access_key, generate_key, value_text, verify_publisher, write_csv, Append, Codec, Json, OpenOptions, PublisherOptions,
+    Query, Reader, Rows, Update, Value,
+};
 
 use crate::args::{self, Parsed};
 use crate::secret::{self, StdinOnce};
+use crate::write::{self, CreateOptions, Format, ImportOptions};
 use crate::Fail;
 
 /// The names of the secrets a command may take, each as `-file`, `-env` or `-stdin`.
@@ -150,6 +154,242 @@ pub fn keygen(args: &[String]) -> Result<(), Fail> {
     // The one command that prints a secret: the whole point is to emit a new key.
     println!("{key}");
     Ok(())
+}
+
+/// The key and password a write command uses: resolved from secrets (file, env or stdin), at most one via stdin.
+fn key_password(p: &Parsed) -> Result<(Option<String>, Option<String>), Fail> {
+    let mut stdin = StdinOnce::default();
+    let key = secret::resolve(p, "key", &mut stdin)?;
+    let password = secret::resolve(p, "password", &mut stdin)?;
+    Ok((key, password))
+}
+
+/// A `--codec` value: `none` or `deflate`.
+fn codec(p: &Parsed) -> Result<Option<Codec>, Fail> {
+    match p.opt("codec") {
+        Some("none") => Ok(Some(Codec::None)),
+        Some("deflate") => Ok(Some(Codec::Deflate)),
+        Some(other) => Err(Fail::Usage(format!("codec is '{other}', not none or deflate"))),
+        None => Ok(None),
+    }
+}
+
+/// A `--delimiter` value: one character (`,` by default).
+fn delimiter(p: &Parsed) -> Result<char, Fail> {
+    match p.opt("delimiter") {
+        Some(text) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(c),
+                _ => Err(Fail::Usage("--delimiter is one character".to_owned())),
+            }
+        }
+        None => Ok(','),
+    }
+}
+
+/// A comma-separated `--sorted-by` list of column names.
+fn sorted_by(p: &Parsed) -> Vec<String> {
+    p.opt("sorted-by")
+        .map(|s| s.split(',').map(|name| name.trim().to_owned()).collect())
+        .unwrap_or_default()
+}
+
+/// The format of a `--from` data file: `--format` when given, else the path's extension.
+fn from_format(p: &Parsed, from: &str) -> Result<Format, Fail> {
+    match p.opt("format") {
+        Some(name) => Format::named(name),
+        None => Format::of_path(from),
+    }
+}
+
+fn import_options(p: &Parsed) -> Result<ImportOptions, Fail> {
+    Ok(ImportOptions {
+        delimiter: delimiter(p)?,
+        infer_types: !p.flag("no-infer-types"),
+        detect_dates: p.flag("detect-dates"),
+    })
+}
+
+pub fn create(args: &[String]) -> Result<(), Fail> {
+    let flags = &["detect-dates", "no-infer-types"];
+    let p = parse(
+        args,
+        flags,
+        &[
+            "spec",
+            "from",
+            "format",
+            "table",
+            "sorted-by",
+            "chunk-rows",
+            "codec",
+            "delimiter",
+            "kdf-iterations",
+        ],
+    )?;
+    let path = file(&p)?;
+    let (key, password) = key_password(&p)?;
+    let options = CreateOptions {
+        key,
+        password,
+        kdf_iterations: whole(&p, "kdf-iterations")?.map(|n| n as u32),
+        chunk_rows: whole(&p, "chunk-rows")?.map(|n| n as usize),
+        codec: codec(&p)?,
+        sorted_by: sorted_by(&p),
+    };
+    let rows = match (p.opt("spec"), p.opt("from")) {
+        (Some(_), Some(_)) => return Err(Fail::Usage("give --spec or --from, not both".to_owned())),
+        (Some(spec), None) => {
+            let spec = read_json(spec)?;
+            write::create_spec(path, &spec, &options)?
+        }
+        (None, Some(from)) => {
+            let format = from_format(&p, from)?;
+            write::create_from(path, from, format, &import_options(&p)?, &options)?
+        }
+        (None, None) => return Err(Fail::Usage("create needs --from <data> or --spec <spec.json>".to_owned())),
+    };
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("rows".to_owned(), Json::Number(rows.to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn append_rows(args: &[String]) -> Result<(), Fail> {
+    let flags = &["detect-dates", "no-infer-types"];
+    let p = parse(args, flags, &["spec", "from", "format", "table", "delimiter"])?;
+    let path = file(&p)?;
+    let (key, password) = key_password(&p)?;
+    // The table's columns as the file has them now: imported or spec rows are matched to these.
+    let open = OpenOptions {
+        key: key.clone(),
+        password: password.clone(),
+        ..OpenOptions::default()
+    };
+    let columns = Reader::open_path_with(path, &open)?.table(p.opt("table"))?.columns().to_vec();
+    let insert: Vec<Vec<Value>> = match (p.opt("spec"), p.opt("from")) {
+        (Some(_), Some(_)) => return Err(Fail::Usage("give --spec or --from, not both".to_owned())),
+        (Some(spec), None) => {
+            let spec = read_json(spec)?;
+            let rows = spec
+                .get("insert")
+                .or_else(|| spec.get("rows"))
+                .ok_or_else(|| Fail::Usage("an append spec has 'insert' (or 'rows')".to_owned()))?;
+            write::rows_from_spec(rows, &columns)?
+        }
+        (None, Some(from)) => {
+            let format = from_format(&p, from)?;
+            let mut rows = Vec::new();
+            write::stream_rows(from, format, &columns, &import_options(&p)?, |row| {
+                rows.push(row);
+                Ok(())
+            })?;
+            rows
+        }
+        (None, None) => return Err(Fail::Usage("append needs --from <data> or --spec <spec.json>".to_owned())),
+    };
+    let n = insert.len() as u64;
+    let changes = Append {
+        table: p.opt("table").map(str::to_owned),
+        insert,
+        key,
+        password,
+        ..Append::default()
+    };
+    append(path, &changes)?;
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("inserted".to_owned(), Json::Number(n.to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn compact_file(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &[])?;
+    let path = file(&p)?;
+    let (key, password) = key_password(&p)?;
+    let update = Update {
+        key,
+        password,
+        ..Update::default()
+    };
+    let done = compact(path, &update)?;
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("bytesBefore".to_owned(), Json::Number(done.bytes_before.to_string())),
+        ("bytesAfter".to_owned(), Json::Number(done.bytes_after.to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn convert(args: &[String]) -> Result<(), Fail> {
+    let flags = &["detect-dates", "no-infer-types"];
+    let p = parse(
+        args,
+        flags,
+        &["format", "table", "sorted-by", "chunk-rows", "codec", "delimiter", "kdf-iterations"],
+    )?;
+    let (input, output) = match p.positional.as_slice() {
+        [input, output] => (input.as_str(), output.as_str()),
+        _ => return Err(Fail::Usage("convert <in> <out>".to_owned())),
+    };
+    let (in_format, out_format) = (Format::of_path(input)?, Format::of_path(output)?);
+    let (key, password) = key_password(&p)?;
+    match (in_format, out_format) {
+        (Format::Jazmin, Format::Jazmin) => Err(Fail::Usage("convert goes between a data file and a JAZMIN file".to_owned())),
+        // Import data into a new JAZMIN file: the same path as `create --from`.
+        (_, Format::Jazmin) => {
+            let options = CreateOptions {
+                key,
+                password,
+                kdf_iterations: whole(&p, "kdf-iterations")?.map(|n| n as u32),
+                chunk_rows: whole(&p, "chunk-rows")?.map(|n| n as usize),
+                codec: codec(&p)?,
+                sorted_by: sorted_by(&p),
+            };
+            let rows = write::create_from(output, input, in_format, &import_options(&p)?, &options)?;
+            print(&Json::Object(vec![
+                ("file".to_owned(), Json::String(output.to_owned())),
+                ("rows".to_owned(), Json::Number(rows.to_string())),
+            ]));
+            Ok(())
+        }
+        // Export a JAZMIN file's rows to data: the same read path as `query`.
+        (Format::Jazmin, _) => {
+            let open = OpenOptions {
+                key,
+                password,
+                ..OpenOptions::default()
+            };
+            let reader = Reader::open_path_with(input, &open)?;
+            let table = reader.table(p.opt("table"))?;
+            let query = Query::default();
+            let mut out = std::io::BufWriter::new(std::fs::File::create(output)?);
+            match out_format {
+                Format::Csv => {
+                    write_csv(&table, &query, &delimiter(&p)?.to_string(), "\n", None, &mut out)?;
+                }
+                Format::Xml => {
+                    return Err(Fail::Usage(
+                        "convert to xml is not supported; export an XML shape with a saved shape".to_owned(),
+                    ))
+                }
+                data => write::export_rows(&rows(&table.rows(&query)?), data, &mut out)?,
+            }
+            print(&Json::Object(vec![("file".to_owned(), Json::String(output.to_owned()))]));
+            Ok(())
+        }
+        // Data to data: no JAZMIN file on either side.
+        _ => Err(Fail::Usage("convert needs a .jzm file on one side and a data file on the other".to_owned())),
+    }
+}
+
+/// Reads and parses a JSON file (a spec), a usage error when it is not JSON.
+fn read_json(path: &str) -> Result<Json, Fail> {
+    let text = std::fs::read_to_string(path)?;
+    Json::parse(&text).ok_or_else(|| Fail::Usage(format!("'{path}' is not valid JSON")))
 }
 
 /// Each row as a JSON object of its columns, values as `jazmin::describe` gives them.

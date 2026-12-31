@@ -6848,7 +6848,7 @@ The npm `jazmin` above needs Node. A **single native tool**, also called `jazmin
 scripts. It runs the same implementation as the C, Python, Java, Go, Swift and C++ bindings, so the files it writes are
 read by all of them. It is built from the repository today; the owner releases the per-platform binaries later.
 
-This first slice is the read surface:
+The read surface:
 
 ```bash
 jazmin inspect <file> [--what file|files|locks|masked|access|package|shapes]
@@ -6875,8 +6875,35 @@ export OWNER="$(cat owner.key)"
 jazmin query statements.jzm --key-env OWNER --filter '{"account":"ACC-100250"}' --select at,amount --limit 20
 ```
 
-The write surface (create, append, update, convert, change files, stored files, locks, key rotation) is being added
-next.
+The write surface makes and changes files:
+
+```bash
+jazmin create  <file> (--from DATA | --spec SPEC.json) [--format json|jsonl|csv|xml] [--table T]
+                      [--sorted-by a,b] [--chunk-rows N] [--codec none|deflate] [--delimiter S]
+                      [--kdf-iterations N] [--detect-dates] [--no-infer-types]
+jazmin append  <file> (--from DATA | --spec SPEC.json) [--format ...] [--table T]
+jazmin compact <file>
+jazmin convert <in> <out>      # DATA -> .jzm, or .jzm -> json|jsonl|csv, by the extensions
+```
+
+- `create` makes a new file, either by **importing** a data file (JSON, JSON Lines, CSV or XML; the columns are
+  inferred, and the rows are streamed so a file larger than memory still imports) or from a **write spec**, a JSON
+  file in the shape of a conformance `write` case: `columns` (every type, with a list's `item` and an object's
+  `fields`, and `index`), `rows`, `tables` for several, `sortedBy`, `chunkRows`, `codec`, `metadata` and stored
+  `files`. Encrypt it by giving a key or password as a secret (above). A key or password never goes in the spec.
+- `append` adds rows to a table, from a data file or a spec's `insert`; `compact` rewrites the file without the data
+  that appends superseded; `convert` is `create --from` one way and an export the other, chosen by the file
+  extensions.
+- A refused write leaves **no file**: `create` writes beside the target and renames it into place only when complete.
+
+```bash
+jazmin create people.jzm --from people.csv --sorted-by country
+jazmin append people.jzm --from newcomers.json
+jazmin convert people.jzm people.json
+```
+
+The management surface (change files, stored-file `get`/`put`/`list`, locks and unlock tokens, key rotation) is being
+added next, with the conformance suite's `sequences` level.
 
 ## 26. Publisher signatures: who published a file
 

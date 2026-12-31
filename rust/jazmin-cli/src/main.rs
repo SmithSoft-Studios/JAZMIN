@@ -1,6 +1,7 @@
 //! The JAZMIN command-line tool (`jazmin`): drives JAZMIN operations from a shell or an agent, over the Rust core
-//! (docs/design/cli.md, #670). This slice is the read surface — inspect, schema, query, count, verify, check — and
-//! keygen; the write surface follows.
+//! (docs/design/cli.md, #670). The read surface is inspect, schema, query, count, verify, check and keygen; the
+//! write surface is create, append, compact and convert (the management surface — change files, stored files,
+//! locks and key rotation — follows).
 //!
 //! Output is JSON on stdout (so an agent can parse it); diagnostics go to stderr. The process exit code is the C
 //! status of the first failure (6.1 of the design), so a script can branch on the kind of failure without parsing
@@ -9,6 +10,7 @@
 mod args;
 mod commands;
 mod secret;
+mod write;
 
 use jazmin::Error;
 
@@ -23,6 +25,13 @@ pub enum Fail {
 impl From<Error> for Fail {
     fn from(error: Error) -> Self {
         Fail::Jazmin(error)
+    }
+}
+
+impl From<std::io::Error> for Fail {
+    fn from(error: std::io::Error) -> Self {
+        // A spec that cannot be read, or an output that cannot be written: the core's IO status (exit 8).
+        Fail::Jazmin(Error::Io(error))
     }
 }
 
@@ -89,6 +98,21 @@ Read commands:
                     That every section is intact, with the key.
   keygen [--access] A new key, or an access key from an owner key (--access).
 
+Write commands:
+  create <file> (--from DATA | --spec SPEC.json)
+               [--format json|jsonl|csv|xml] [--table T] [--sorted-by a,b]
+               [--chunk-rows N] [--codec none|deflate] [--delimiter S]
+               [--kdf-iterations N] [--detect-dates] [--no-infer-types]
+                    A new file: imported from JSON/JSON Lines/CSV/XML (--from),
+                    or from a write spec (--spec: columns/rows/tables/metadata/
+                    files). Encrypt it with a key or password (secrets, below).
+  append <file> (--from DATA | --spec SPEC.json) [--format ...] [--table T]
+                    Add rows to a table, from a data file or a spec's 'insert'.
+  compact <file>    Rewrite the file without superseded data.
+  convert <in> <out>
+                    Between a data file and a JAZMIN file, by the extensions:
+                    DATA -> .jzm (like create --from), or .jzm -> json|jsonl|csv.
+
 Secrets (never on the command line): for a key, password or unlock token, give
   --key-file PATH | --key-env NAME | --key-stdin   (same for --password-* and
   --unlock-token-*, and --owner-key-* for keygen --access). One secret via stdin.
@@ -133,6 +157,10 @@ fn run(argv: &[String]) -> Result<(), Fail> {
         "verify" => commands::verify(rest),
         "check" => commands::check(rest),
         "keygen" => commands::keygen(rest),
+        "create" => commands::create(rest),
+        "append" => commands::append_rows(rest),
+        "compact" => commands::compact_file(rest),
+        "convert" => commands::convert(rest),
         other => Err(Fail::Usage(format!("unknown command '{other}'; run 'jazmin help'"))),
     }
 }

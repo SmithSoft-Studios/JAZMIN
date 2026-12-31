@@ -148,9 +148,12 @@ stays the JS CLI); **#305 item 3** file versions — design note first (format c
 command-line tool** over the Rust core (`rust/jazmin-cli`, binary `jazmin`): design in `docs/design/cli.md`; the read
 surface is built (`inspect`, `schema`, `query`, `count`, `verify`, `check`, `keygen`; JSON out; secrets from
 file/env/stdin never argv; exit code = the C status). The description a file gives is now built once in the core
-(`jazmin::describe`), shared by the C bindings and the tool. The write surface (create/append/update/convert, change
-files, stored files, locks, key rotation) and a conformance entry (the tool as another writer in the cross-read)
-follow. No format or crypto change.
+(`jazmin::describe`), shared by the C bindings and the tool. The first write slice is built: `create` (import
+JSON/JSONL/CSV/XML with `--from`, or a full write spec with `--spec`), `append`, `compact` and `convert`; `create` is
+atomic (a refused write leaves no file); and the tool is now a writer in the conformance suite's `write` level — it
+writes every case and the JavaScript and .NET libraries read the files back (CI job "Core writes, JavaScript and .NET
+read"). The management surface (change files, stored-file get/put/list, locks and unlock tokens, key rotation) and the
+`sequences` level follow. No format or crypto change.
 
 ## Renderer fixes in 1.8.4 (1.7.7)
 
