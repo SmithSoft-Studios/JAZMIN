@@ -18,7 +18,8 @@ use std::io::Write;
 use std::path::Path;
 
 use jazmin::{
-    csv_columns, datetime_from_text, json_columns_bytes, xml_columns, Codec, Column, CsvRows, Index, Json, JsonRows, SortKey, StoreFile, Type, Value,
+    csv_columns, datetime_from_text, json_columns_bytes, xml_columns, Access, AddFile, Append, Changes, Codec, Column, ColumnGroup, CsvRows, EditLimit,
+    EditSettings, FileContent, FileLock, Grant, Granted, Index, Json, JsonRows, Mask, MaskShow, Package, SortKey, StoreFile, TableChanges, Type, Update, Value,
     WriteOptions, WriteTable, Writer, XmlRows,
 };
 
@@ -208,6 +209,11 @@ pub fn create_from(path: &str, from: &str, format: Format, import: &ImportOption
 /// rows written across its tables.
 pub fn create_spec(path: &str, spec: &Json, options: &CreateOptions) -> Result<u64, Fail> {
     no_secret_in_spec(spec)?;
+    // A shared file's access (partitions, grants, column groups, masks) and its locks, with the masks taken from the
+    // single table's columns (the only shape a `sequences` case has); the document's edit settings (spec 7.9).
+    let access = access_of(spec)?;
+    let locks = locks_of(spec.get("locks"))?;
+    let package = spec.get("edit").map(package_of);
     let mut write = WriteOptions {
         kdf_iterations: match spec.get("kdfIterations").and_then(Json::as_f64) {
             Some(n) => n as u32,
@@ -223,6 +229,9 @@ pub fn create_spec(path: &str, spec: &Json, options: &CreateOptions) -> Result<u
             Some(other) => return Err(Fail::Usage(format!("codec is '{other}', not none or deflate"))),
         },
         metadata: spec.get("metadata").cloned(),
+        access,
+        locks,
+        package,
         ..WriteOptions::default()
     };
 
@@ -565,6 +574,298 @@ fn unbase64(text: &str) -> Result<Vec<u8>, Fail> {
         }
     }
     Ok(out)
+}
+
+// --- Shared files and changes (spec 7.6, 7.9, 11.2): grants, masks, locks, document settings, and the Append,
+// Update and Changes a management command or a `sequences` step builds, mirroring the core's own conformance writer.
+
+/// A secret in a shared-file spec — a grant's key, a lock's password, a revoked key — is never the value itself:
+/// it names an environment variable (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`) that holds it (design §5), so
+/// the real key stays out of the spec, as the bindings keep it out of their options. A single trailing newline is
+/// dropped from a file; an environment variable is taken as-is.
+fn secret_ref(given: &Json, what: &str) -> Result<String, Fail> {
+    if let Some(name) = given.get("env").and_then(Json::as_str) {
+        return std::env::var(name).map_err(|_| Fail::Usage(format!("{what}: the environment variable {name} is not set")));
+    }
+    if let Some(path) = given.get("file").and_then(Json::as_str) {
+        let text = fs::read_to_string(path).map_err(|e| Fail::Usage(format!("{what}: cannot read {path}: {e}")))?;
+        return Ok(without_newline(text));
+    }
+    Err(Fail::Usage(format!(
+        "{what} in a spec names an environment variable or a file, not the value: {{\"env\":\"NAME\"}} or {{\"file\":\"PATH\"}}"
+    )))
+}
+
+fn without_newline(mut text: String) -> String {
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+    text
+}
+
+/// The items of a JSON array, or none.
+fn list(given: Option<&Json>) -> Vec<Json> {
+    given.and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default()
+}
+
+/// The strings of a JSON array (a list of names), or none.
+fn names(given: &Json) -> Vec<String> {
+    given.as_array().into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect()
+}
+
+fn strings(given: Option<&Json>) -> Vec<String> {
+    given.map(names).unwrap_or_default()
+}
+
+fn flag(given: Option<&Json>) -> Option<bool> {
+    match given {
+        Some(Json::Bool(flag)) => Some(*flag),
+        _ => None,
+    }
+}
+
+/// The access of a shared file (spec 7.6): the partition column, the grants, the named column groups, and the masks
+/// its columns carry. `None` when the spec names no `access` and no column is masked: a file one key opens whole.
+fn access_of(spec: &Json) -> Result<Option<Access>, Fail> {
+    let masks = masks_of(spec.get("columns"))?;
+    let access = spec.get("access");
+    if access.is_none() && masks.is_empty() {
+        return Ok(None);
+    }
+    let empty = Json::Object(Vec::new());
+    let access = access.unwrap_or(&empty);
+    Ok(Some(Access {
+        partition_by: access.get("partitionBy").and_then(Json::as_str).map(str::to_owned),
+        grants: list(access.get("grants")).iter().map(grant_of).collect::<Result<_, _>>()?,
+        column_groups: members(access.get("columnGroups"))
+            .into_iter()
+            .map(|(name, columns)| ColumnGroup {
+                name,
+                columns: names(&columns),
+            })
+            .collect(),
+        masks,
+    }))
+}
+
+/// The masks a table's columns carry (spec 7.6.8): each column with a `mask` member gives one.
+fn masks_of(columns: Option<&Json>) -> Result<Vec<Mask>, Fail> {
+    columns
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|column| Some(mask_of(column.get("name")?.as_str()?, column.get("mask")?)))
+        .collect()
+}
+
+/// A column's mask (spec 7.6.8): the lock that opens it, what a masked value shows, and the rows that are masked.
+fn mask_of(column: &str, given: &Json) -> Result<Mask, Fail> {
+    let lock = given
+        .get("lock")
+        .and_then(Json::as_str)
+        .ok_or_else(|| Fail::Usage(format!("the mask on '{column}' has a 'lock'")))?;
+    let number = |name: &str| given.get("show").and_then(|show| show.get(name)).and_then(Json::as_f64).map(|n| n as u32);
+    let show = match given.get("show") {
+        None | Some(Json::String(_)) => MaskShow::None,
+        Some(show) => match (show.get("column").and_then(Json::as_str), show.get("keepFormat"), number("first")) {
+            (Some(name), ..) => MaskShow::Column(name.to_owned()),
+            (_, Some(_), _) => MaskShow::KeepFormat {
+                last: number("last").unwrap_or(4),
+            },
+            (_, _, Some(first)) => MaskShow::FirstLast {
+                first,
+                last: number("last").unwrap_or(0),
+            },
+            _ => MaskShow::Last(number("last").unwrap_or(0)),
+        },
+    };
+    Ok(Mask {
+        show,
+        rows: given.get("rows").cloned(),
+        ..Mask::new(column, lock)
+    })
+}
+
+/// What one access key opens (spec 7.6.4): its key (a secret), the partitions and column groups it reads, the file
+/// groups it sees, a label, when it expires, an online unlock token, and the limit on what it may send back.
+fn grant_of(given: &Json) -> Result<Grant, Fail> {
+    let key = secret_ref(given.get("key").ok_or_else(|| Fail::Usage("a grant has a 'key'".to_owned()))?, "a grant's key")?;
+    let granted = |name: &str| given.get(name).filter(|list| list.as_array().is_some()).map(names);
+    Ok(Grant {
+        key,
+        rows: granted("rows").map_or(Granted::All, Granted::Named),
+        columns: granted("columns").map_or(Granted::All, Granted::Named),
+        files: granted("files").map(Granted::Named),
+        label: given.get("label").and_then(Json::as_str).map(str::to_owned),
+        expires: match given.get("expires").and_then(Json::as_str) {
+            Some(text) => Some(datetime_from_text(text).ok_or_else(|| Fail::Usage(format!("a grant's 'expires' is a datetime: '{text}'")))?),
+            None => None,
+        },
+        unlock_token: match given.get("unlockToken") {
+            Some(token) => Some(secret_ref(token, "a grant's unlock token")?),
+            None => None,
+        },
+        edit: given.get("edit").map(|limit| EditLimit {
+            columns: limit.get("columns").map(names),
+            add: flag(limit.get("add")),
+            delete: flag(limit.get("delete")),
+        }),
+    })
+}
+
+/// The locks of a shared file (spec 6.8.1), each by id, with a password or an online unlock token.
+fn locks_of(given: Option<&Json>) -> Result<Vec<FileLock>, Fail> {
+    list(given).iter().map(lock_of).collect()
+}
+
+fn lock_of(given: &Json) -> Result<FileLock, Fail> {
+    let id = given
+        .get("id")
+        .and_then(Json::as_str)
+        .ok_or_else(|| Fail::Usage("a lock has an 'id'".to_owned()))?;
+    Ok(FileLock {
+        password: match given.get("password") {
+            Some(password) => Some(secret_ref(password, "a lock's password")?),
+            None => None,
+        },
+        iterations: given
+            .get("iterations")
+            .and_then(Json::as_f64)
+            .map_or(FileLock::new("").iterations, |n| n as u32),
+        online: matches!(given.get("online"), Some(Json::Bool(true))),
+        unlock_token: match given.get("unlockToken") {
+            Some(token) => Some(secret_ref(token, "a lock's unlock token")?),
+            None => None,
+        },
+        key_service: given.get("keyService").and_then(Json::as_str).map(str::to_owned),
+        ..FileLock::new(id)
+    })
+}
+
+/// The document's settings (spec 7.9): what keys may send back as change files.
+fn package_of(edit: &Json) -> Package {
+    let edit = edit.get("key").map(|key| EditSettings {
+        table: edit.get("table").and_then(Json::as_str).map(str::to_owned),
+        key: names(key),
+        columns: edit.get("columns").map(names).unwrap_or_default(),
+        add: flag(edit.get("add")),
+        delete: flag(edit.get("delete")),
+    });
+    Package { edit, ..Package::default() }
+}
+
+/// Stored files a step adds or replaces (spec 6.8).
+fn add_files_of(given: Option<&Json>) -> Result<Vec<AddFile>, Fail> {
+    list(given)
+        .iter()
+        .map(|given| {
+            let (file, bytes) = store_file_of(given)?;
+            Ok(AddFile {
+                file,
+                content: FileContent::Bytes(bytes),
+            })
+        })
+        .collect()
+}
+
+/// The keys a spec revokes (spec 7.6): each a secret, like a grant's key.
+fn revoke_of(given: Option<&Json>) -> Result<Vec<String>, Fail> {
+    list(given).iter().map(|key| secret_ref(key, "a revoked key")).collect()
+}
+
+/// An append's changes from a spec: rows to insert or upsert, files to add or remove, grants to widen, a filter to
+/// delete by, and metadata. The key, password and table are set by the command.
+pub fn append_of(spec: &Json, columns: &[Column]) -> Result<Append, Fail> {
+    let rows = |name: &str| match spec.get(name) {
+        Some(rows) => rows_from_spec(rows, columns),
+        None => Ok(Vec::new()),
+    };
+    Ok(Append {
+        insert: match spec.get("insert").or_else(|| spec.get("rows")) {
+            Some(rows) => rows_from_spec(rows, columns)?,
+            None => Vec::new(),
+        },
+        upsert: rows("upsert")?,
+        key_columns: strings(spec.get("keyColumns")),
+        delete: spec.get("delete").cloned(),
+        grants: list(spec.get("grants")).iter().map(grant_of).collect::<Result<_, _>>()?,
+        add_files: add_files_of(spec.get("addFiles"))?,
+        remove_files: strings(spec.get("removeFiles")),
+        metadata: spec.get("metadata").cloned(),
+        ..Append::default()
+    })
+}
+
+/// An update's changes from a spec (spec 11.1): the single table's inserts, deletes, masks and unmasks, with grants,
+/// revokes, locks, stored files and document settings. The key and password are set by the command.
+pub fn update_of(spec: &Json, columns: &[Column]) -> Result<Update, Fail> {
+    let rows = |name: &str| match spec.get(name) {
+        Some(rows) => rows_from_spec(rows, columns),
+        None => Ok(Vec::new()),
+    };
+    let masks = members(spec.get("masks"));
+    let table = TableChanges {
+        insert: rows("insert")?,
+        upsert: rows("upsert")?,
+        key_columns: strings(spec.get("keyColumns")),
+        delete: spec.get("delete").cloned(),
+        masks: masks
+            .iter()
+            .filter(|(_, mask)| !matches!(mask, Json::Null))
+            .map(|(column, mask)| mask_of(column, mask))
+            .collect::<Result<_, _>>()?,
+        unmask: masks
+            .iter()
+            .filter(|(_, mask)| matches!(mask, Json::Null))
+            .map(|(column, _)| column.clone())
+            .collect(),
+        ..TableChanges::default()
+    };
+    Ok(Update {
+        tables: vec![(spec.get("table").and_then(Json::as_str).unwrap_or_default().to_owned(), table)],
+        grants: list(spec.get("grants")).iter().map(grant_of).collect::<Result<_, _>>()?,
+        revoke: revoke_of(spec.get("revoke"))?,
+        locks: locks_of(spec.get("locks"))?,
+        remove_locks: strings(spec.get("removeLocks")),
+        add_files: add_files_of(spec.get("addFiles"))?,
+        remove_files: strings(spec.get("removeFiles")),
+        package: spec.get("edit").map(package_of),
+        metadata: spec.get("metadata").cloned(),
+        ..Update::default()
+    })
+}
+
+/// The change file a reader's key proposes (spec 7.9): the rows it updates, adds and deletes, each as the members it
+/// sets (the key columns and the columns it changes), converted to the table's columns.
+pub fn changes_of(spec: &Json, columns: &[Column]) -> Result<Changes, Fail> {
+    let rows = |name: &str| -> Result<Vec<Vec<(String, Value)>>, Fail> {
+        list(spec.get(name))
+            .iter()
+            .map(|row| {
+                let Json::Object(fields) = row else {
+                    return Err(Fail::Usage(format!("a changed row in '{name}' is an object")));
+                };
+                fields
+                    .iter()
+                    .map(|(name, given)| {
+                        let column = columns
+                            .iter()
+                            .find(|c| &c.name == name)
+                            .ok_or_else(|| Fail::Usage(format!("'{name}' is not a column")))?;
+                        Ok((name.clone(), native(column, given)?))
+                    })
+                    .collect::<Result<_, _>>()
+            })
+            .collect()
+    };
+    Ok(Changes {
+        update: rows("update")?,
+        add: rows("add")?,
+        delete: rows("delete")?,
+    })
 }
 
 /// Exports a table's rows to the writer in a data format, for `convert` out of a JAZMIN file. Returns how many rows.
