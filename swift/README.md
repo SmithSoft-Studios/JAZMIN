@@ -14,8 +14,8 @@ carrying a prebuilt XCFramework for Apple platforms, in its own repository — i
 > (rows as Arrow IPC bytes) / `file` / `finish`, **shared files** (access keys, grants, locks), and **change files**
 > (`JazminReader.writeChanges` / `JazminWriter.applyChanges`) and **CSV** both ways (`Jazmin.csvColumns` /
 > `JazminWriter.csv` / `exportCSV`) — passing every conformance level **and** the CSV vectors, **0 deferred** across
-> the whole suite. The implementation is **feature-complete**; the files it writes read back by JS and .NET in CI, and
-> packaging (an XCFramework), remain.
+> the whole suite. The implementation is **feature-complete**, and a CI job has the JS and .NET libraries read back
+> every file it writes; only packaging (an XCFramework) remains.
 
 ## Building and testing from a checkout
 

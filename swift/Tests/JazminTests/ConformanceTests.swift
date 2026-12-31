@@ -475,9 +475,8 @@ final class ConformanceTests: XCTestCase {
             .filter { $0.hasSuffix(".json") }.sorted()
         XCTAssertFalse(files.isEmpty, "no case files in \(dir)")
 
-        let tempRoot = NSTemporaryDirectory() + "jazmin-swift-write-" + UUID().uuidString
-        try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: tempRoot) }
+        let (tempRoot, persist) = writtenRoot("write")
+        defer { if !persist { try? FileManager.default.removeItem(atPath: tempRoot) } }
 
         var ran = 0
         var failures: [String] = []
@@ -486,7 +485,7 @@ final class ConformanceTests: XCTestCase {
             for rawCase in doc.member("cases")?.array ?? [] {
                 let c = try resolve(rawCase)
                 let id = c.member("id")?.string ?? "?"
-                let path = tempRoot + "/" + id.replacingOccurrences(of: "/", with: "--") + ".jzm"
+                let path = tempRoot + "/" + writtenName(id)
                 let wantError = c.member("expect")?.member("error")?.string
                 do {
                     try writeCase(c.member("write") ?? .object([]), to: path)
@@ -794,21 +793,18 @@ final class ConformanceTests: XCTestCase {
             .filter { $0.hasSuffix(".json") }.sorted()
         XCTAssertFalse(files.isEmpty, "no case files in \(dir)")
 
-        let tempRoot = NSTemporaryDirectory() + "jazmin-swift-sequences-" + UUID().uuidString
-        try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: tempRoot) }
+        let (tempRoot, persist) = writtenRoot("sequences")
+        defer { if !persist { try? FileManager.default.removeItem(atPath: tempRoot) } }
 
         var ran = 0
         var failures: [String] = []
-        var index = 0
         for file in files {
             let doc = try JSONValue.parse(readText(dir + "/" + file))
             for rawCase in doc.member("cases")?.array ?? [] {
                 let c = try resolve(rawCase)
                 let id = c.member("id")?.string ?? "?"
                 let steps = c.member("steps")?.array ?? []
-                index += 1
-                let path = tempRoot + "/\(index).jzm"
+                let path = tempRoot + "/" + writtenName(id)
                 let write = c.member("write") ?? .object([])
                 var stopped: String?
                 do {
@@ -1177,6 +1173,23 @@ final class ConformanceTests: XCTestCase {
                 ("nullable", column.member("nullable") ?? .null),
             ])
         })
+    }
+
+    /// A case's written file name (spec/conformance/README.md, "Writing"): its id with `/` turned to `--`.
+    private func writtenName(_ id: String) -> String { id.replacingOccurrences(of: "/", with: "--") + ".jzm" }
+
+    /// Where the write and sequences levels put the files they write. With `JAZMIN_WRITTEN` set — the cross-read CI
+    /// job (ci.yml `core-writes`) — a persistent `<JAZMIN_WRITTEN>/swift` folder the JavaScript and .NET libraries
+    /// then read; otherwise a temporary folder removed at the end (`persist` is false).
+    private func writtenRoot(_ kind: String) -> (root: String, persist: Bool) {
+        if let base = ProcessInfo.processInfo.environment["JAZMIN_WRITTEN"], !base.isEmpty {
+            let root = base + "/swift"
+            try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+            return (root, true)
+        }
+        let root = NSTemporaryDirectory() + "jazmin-swift-\(kind)-" + UUID().uuidString
+        try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        return (root, false)
     }
 
     private func hexBytes(_ hex: String) -> [UInt8] {
