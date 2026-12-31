@@ -315,3 +315,49 @@ jobs:
           ./read "$RUNNER_TEMP/arrow.jzm" | tee out.txt
           grep -q '^rows=3 za=2 first=1,Ann,ZA' out.txt
           grep -qE '^stream batches=[0-9]+ rows=3$' out.txt
+
+  # Reading rows into an Apache Arrow table through jazmin_arrow.hpp, measured against pyarrow (reader.to_arrow) on the
+  # same file and the same bytes: pyarrow's open_stream/read_all and the header's read_table both decode the core's
+  # Arrow IPC stream into one in-memory table, so the figures compare. A streaming line (record_batch_reader) shows the
+  # memory a whole table costs over a batch at a time. Indicative figures from a shared CI runner; re-run on your own
+  # hardware before quoting, as rust/bench and java/bench say.
+  benchmark-arrow:
+    name: Benchmark (reading into Arrow vs pyarrow)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          check-latest: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Apache Arrow C++
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -V libarrow-dev pkg-config
+
+      - name: Build the C library from this repository
+        working-directory: rust
+        run: cargo build --release --locked --package jazmin-c
+
+      - name: Make the benchmark file (200,000 rows, nine columns, plain)
+        run: node rust/bench/make-file.mjs big.jzm 200000
+
+      - name: C++ into an Arrow table through jazmin_arrow.hpp (cpp/bench/read_arrow.cpp)
+        run: |
+          arrow_cflags="$(pkg-config --cflags arrow | sed 's/-I/-isystem /g')"
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -I cpp/include -I rust/jazmin-c/include $arrow_cflags \
+            cpp/bench/read_arrow.cpp -o read-arrow -L rust/target/release -ljazmin_c $(pkg-config --libs arrow)
+          echo "### C++ — through jazmin_arrow.hpp (read_table, and a streaming record_batch_reader line)"
+          LD_LIBRARY_PATH=rust/target/release ./read-arrow big.jzm 7
+
+      - name: Python into an Arrow table through the Python library (python/bench/read_arrow.py)
+        if: always()
+        working-directory: python
+        run: |
+          pip install --quiet ".[arrow]"
+          echo "### Python — reader.to_arrow(): pyarrow decodes the same stream whole"
+          for run in 1 2 3; do python bench/read_arrow.py ../big.jzm; done
