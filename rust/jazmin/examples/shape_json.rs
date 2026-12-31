@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unlock_token: std::env::var("JAZMIN_UNLOCK_TOKEN").ok(),
         now: None,
         access_state: jazmin::AccessState::Off,
+        as_of: None,
     };
     let shape_options = ShapeOptions {
         filter,

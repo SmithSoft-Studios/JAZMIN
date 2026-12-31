@@ -520,6 +520,7 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         now,
         // The suite only reads: no record of a key's last use is kept (spec/conformance/README.md, "The clock").
         access_state: AccessState::Off,
+        as_of: None,
     };
     let reader = Reader::open_path_with(spec().join("fixtures").join(file), &options)?;
     // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.

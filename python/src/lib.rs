@@ -1557,6 +1557,8 @@ fn open_options(
         unlock_token,
         now,
         access_state,
+        // Opening as of a version (spec 11.3) is not yet offered to Python (a later slice); the field keeps the core happy.
+        as_of: None,
     })
 }
 
@@ -3507,6 +3509,8 @@ impl Writer {
             },
             links: links.map_or(Ok(None), links_of)?,
             created: None,
+            // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
+            note: None,
             package: package.filter(|given| !given.is_none()).map(package_of).transpose()?,
             shapes: shapes
                 .filter(|given| !given.is_none())
@@ -4291,6 +4295,8 @@ fn update<'py>(
         locks,
         remove_locks,
         metadata,
+        // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
+        note: None,
         add_files,
         remove_files,
         package,
@@ -4877,6 +4883,8 @@ fn append<'py>(
         remove_files,
         grants,
         metadata,
+        // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
+        note: None,
         codec,
         level,
         chunk_rows,
@@ -5214,6 +5222,8 @@ fn begin_append(
         remove_files,
         grants,
         metadata,
+        // A per-version note (spec 11.3) is not yet offered to Python (a later slice).
+        note: None,
         key,
         password,
         codec,

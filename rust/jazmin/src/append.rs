@@ -56,6 +56,9 @@ pub struct Append {
     pub grants: Vec<Grant>,
     /// Members that replace the metadata's, or are added to it.
     pub metadata: Option<Json>,
+    /// An optional note for this version (spec 11.3), for example what an agent changed. `None`: no note. It belongs
+    /// to this version only; it is not carried to the next.
+    pub note: Option<String>,
     /// The file's key, or its password: the new sections are encrypted with the file's keys.
     pub key: Option<String>,
     pub password: Option<String>,
@@ -453,6 +456,9 @@ fn appended(
         modified: append
             .now
             .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
+        note: append.note.clone().filter(|note| !note.is_empty()),
+        // The current trailer (44 bytes, spec 4.2) ends where this version does; its offset is the new `previous`.
+        previous: reader.valid_end().saturating_sub(44),
     };
 
     // The file is changed from here: the flag first, then the new sections after its version, then the trailer.

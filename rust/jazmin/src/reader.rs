@@ -42,6 +42,7 @@ const READER_FEATURES: [&str; 2] = ["index-deltas", "nested-columns"];
 const PUBLISHER_FOOTER_SIZE: u64 = 16;
 const PUBLISHER_MAGIC: &[u8; 4] = b"JZPS";
 
+#[derive(Clone)]
 struct Trailer {
     header: SectionRef,
     /// The key-slot list and the signature of an access-controlled file (spec 7.6.4); of length 0 otherwise.
@@ -108,6 +109,56 @@ fn find_header_ref(source: &dyn Source, size: u64, flags: u16, floor: u64) -> Re
             let candidate = read(at, TRAILER_SIZE)?;
             if let Some(trailer) = valid_trailer(&candidate, at) {
                 return Ok(Some(trailer.header));
+            }
+        }
+        if start == low {
+            break;
+        }
+        end = start + TRAILER_SIZE; // blocks overlap, so a trailer across their edge is seen whole
+    }
+    Ok(None)
+}
+
+/// The valid trailer at `at` (spec 4.2), when the 44 bytes there are one for a version ending at `at + 44`. Used to
+/// follow a header's `previous` to the prior version (spec 11.3).
+fn trailer_at(source: &dyn Source, at: u64, size: u64) -> Result<Option<Trailer>> {
+    if at < PREAMBLE_SIZE || at + TRAILER_SIZE > size {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; TRAILER_SIZE as usize];
+    source.read_at(at, &mut buf)?;
+    Ok(valid_trailer(&buf, at))
+}
+
+/// The most recent valid trailer whose version ends at or before `ceiling`, by the backward scan of spec 11.2. Used
+/// to reach an earlier version when a header has no `previous` (spec 11.3), and to enumerate every version. Gives the
+/// trailer and where its version ends (`at + 44`); `None` when there is none down to the preamble.
+fn scan_trailer_below(source: &dyn Source, size: u64, ceiling: u64) -> Result<Option<(Trailer, u64)>> {
+    let read = |offset: u64, length: u64| -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; length as usize];
+        source.read_at(offset, &mut buf)?;
+        Ok(buf)
+    };
+    const BLOCK: u64 = 1 << 20;
+    let low = PREAMBLE_SIZE;
+    let mut end = ceiling.min(size);
+    while end > low + TRAILER_SIZE {
+        let start = end.saturating_sub(BLOCK).max(low);
+        let block = read(start, end - start)?;
+        let mut i = block.len();
+        while i >= 4 {
+            i -= 1;
+            // `i` is the last byte of a candidate magic.
+            if &block[i - 3..=i] != MAGIC {
+                continue;
+            }
+            let Some(at) = (start + (i as u64 - 3)).checked_sub(40) else { continue };
+            if at < low || at + TRAILER_SIZE > ceiling {
+                continue;
+            }
+            let candidate = read(at, TRAILER_SIZE)?;
+            if let Some(trailer) = valid_trailer(&candidate, at) {
+                return Ok(Some((trailer, at + TRAILER_SIZE)));
             }
         }
         if start == low {
@@ -572,6 +623,23 @@ pub struct OpenOptions {
     /// Where the record of the last use of a key that expires is kept (spec 7.7): by default a folder of the
     /// user's own, which the JavaScript and .NET libraries share.
     pub access_state: AccessState,
+    /// Open the file **as of** an earlier version (spec 11.3): the version whose number is this value (0 is the full
+    /// write, *k* after *k* appends). Only the sections that version named are read; nothing appended later is seen.
+    /// `None` opens the newest version. A value past the newest version is [`Error::Validation`].
+    pub as_of: Option<u64>,
+}
+
+/// One version a file holds (spec 11.3), as [`Reader::versions`] gives it, newest first.
+#[derive(Debug, Clone)]
+pub struct Version {
+    /// The version number: 0 is the full write, *k* the file after *k* appends.
+    pub version: u64,
+    /// When this version was written, in milliseconds since 1970-01-01T00:00Z.
+    pub written_at: i64,
+    /// The note given for this version (spec 11.3), if any.
+    pub note: Option<String>,
+    /// Each table's live row count at this version (deleted rows excluded), in the file's table order.
+    pub rows: Vec<(String, u64)>,
 }
 
 impl OpenOptions {
@@ -703,7 +771,26 @@ impl Reader {
         if inner.flags & !KNOWN_FLAGS != 0 {
             return Err(bad(format!("Unsupported file features (flags 0x{:x})", inner.flags)));
         }
-        let trailer = locate_trailer(&mut inner)?;
+        let mut trailer = locate_trailer(&mut inner)?;
+        // Open as of an earlier version (spec 11.3): walk the version trailers newest-first by scanning (no header
+        // decode, so it works for every key), then use version k's trailer as the file's.
+        if let Some(k) = options.as_of {
+            let mut chain = vec![(trailer.clone(), inner.valid_end)];
+            loop {
+                let ceiling = chain.last().expect("chain is non-empty").0.header.offset;
+                match scan_trailer_below(inner.source.as_ref(), inner.size, ceiling)? {
+                    Some(step) => chain.push(step),
+                    None => break,
+                }
+            }
+            let newest = chain.len() as u64 - 1;
+            if k > newest {
+                return Err(Error::Validation(format!("No version {k}: the newest version is {newest}")));
+            }
+            let (chosen, end) = chain[(newest - k) as usize].clone();
+            trailer = chosen;
+            inner.valid_end = end;
+        }
         inner.header_ref = trailer.header;
         inner.file_id.copy_from_slice(&preamble[8..24]);
         // What changed() compares a later version against: the header's envelope, and the file's size and last bytes.
@@ -1104,6 +1191,61 @@ impl Reader {
         let key = inner.keys.as_ref().map(Keys::header_key);
         let seal = key.as_ref().map(|key| Seal { key, file_id: &inner.file_id });
         decode_section(&inner.stored(inner.header_ref, "header")?, "header", seal)
+    }
+
+    /// Decodes the header of the version whose header section is `href`, with the file's header key (the key, salt
+    /// and `H` are the same across versions, spec 11.2).
+    fn version_header(&self, href: SectionRef) -> Result<Header> {
+        let inner = &self.inner;
+        let key = inner.keys.as_ref().map(Keys::header_key);
+        let seal = key.as_ref().map(|key| Seal { key, file_id: &inner.file_id });
+        let bytes = decode_section(&inner.stored(href, "header")?, "header", seal)?;
+        crate::catalog::decode_header(&bytes)
+    }
+
+    /// The versions this file holds (spec 11.3), newest first. Version 0 is the full write; version *k* is the file
+    /// after *k* appends. The walk follows each header's `previous`, falling back to the backward trailer scan for a
+    /// version written without it, so every file — including those from formats 1.0 to 1.7.x — enumerates. For an
+    /// access-controlled file this needs the owner key, because each version's header is the owner's (spec 7.6).
+    pub fn versions(&self) -> Result<Vec<Version>> {
+        let inner = &self.inner;
+        if inner.shared.is_some() && !inner.sees_everything() {
+            return Err(Error::Unsupported("Listing versions needs the owner key for an access-controlled file".into()));
+        }
+        let mut out = Vec::new();
+        let mut header_ref = inner.header_ref;
+        loop {
+            let header = self.version_header(header_ref)?;
+            let version = header.append_count;
+            let written_at = if version == 0 { header.created } else { header.modified };
+            let note = (!header.note.is_empty()).then(|| header.note.clone());
+            let rows = header
+                .tables
+                .iter()
+                .map(|table| (table.name.clone(), table.row_count.saturating_sub(table.deleted_count)))
+                .collect();
+            out.push(Version {
+                version,
+                written_at,
+                note,
+                rows,
+            });
+            if header.previous != 0 {
+                let trailer = trailer_at(inner.source.as_ref(), header.previous, inner.size)?
+                    .filter(|trailer| trailer.header.offset < header_ref.offset)
+                    .ok_or_else(|| bad("Version chain: a header's previous does not point to an earlier valid trailer"))?;
+                header_ref = trailer.header;
+            } else if version > 0 {
+                // A version written without `previous` (spec 11.3): find the next older trailer by scanning.
+                match scan_trailer_below(inner.source.as_ref(), inner.size, header_ref.offset)? {
+                    Some((trailer, _)) => header_ref = trailer.header,
+                    None => break,
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// The embedded files the key sees (spec 6.8), in the order of their paths as text. A file with none gives an

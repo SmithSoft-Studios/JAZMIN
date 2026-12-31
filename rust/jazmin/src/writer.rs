@@ -88,6 +88,9 @@ pub struct WriteOptions {
     pub links: Option<Vec<crate::links::Link>>,
     /// When the file was made, in milliseconds since 1970-01-01T00:00Z. `None`: now.
     pub created: Option<i64>,
+    /// An optional note for this version (spec 11.3), for example what produced the file. `None`: no note. On a full
+    /// write it is version 0's note; an append gives its own note through [`Append::note`].
+    pub note: Option<String>,
     /// The settings of the document the file's embedded files make (spec 6.8). `None`: none.
     pub package: Option<Package>,
     /// Export shapes the file keeps by name (spec 6.8), for viewers and tools to offer. Each is checked against
@@ -1421,6 +1424,7 @@ impl Default for WriteOptions {
             metadata: None,
             links: None,
             created: None,
+            note: None,
             package: None,
             shapes: Vec::new(),
             locks: Vec::new(),
@@ -2355,6 +2359,10 @@ pub(crate) struct AppendEnd {
     pub(crate) metadata: Option<String>,
     /// The time of the append, in milliseconds since 1970.
     pub(crate) modified: i64,
+    /// This version's note (spec 11.3), when one was given; not carried from the previous version.
+    pub(crate) note: Option<String>,
+    /// The offset of the version being appended to - its trailer - for the new header's `previous` (spec 11.3).
+    pub(crate) previous: u64,
 }
 
 /// The preamble's flags (spec 4.1) and a section's (4.3).
@@ -5417,6 +5425,9 @@ impl<W: Write> Writer<W> {
         }
         header.uint(3, created as u64);
         header.bytes(6, metadata.as_bytes());
+        if let Some(note) = self.options.note.as_ref().filter(|note| !note.is_empty()) {
+            header.bytes(13, note.as_bytes());
+        }
         for table in self.written.iter().flatten() {
             header.always(7, table);
         }
@@ -5715,7 +5726,8 @@ impl<W: Write> Writer<W> {
         };
         for field in &header {
             match field.number {
-                4 | 5 => {}
+                // 4 modified, 5 append_count, 12 previous, 13 note are this version's: never carried from the last.
+                4 | 5 | 12 | 13 => {}
                 6 if end.metadata.is_some() => {}
                 8 if keyring.is_some() => {}
                 9 if files.is_some() => {}
@@ -5754,6 +5766,11 @@ impl<W: Write> Writer<W> {
         }
         new_header.uint(4, end.modified as u64);
         new_header.uint(5, append);
+        // This version's chain link (spec 11.3): the previous version's trailer offset, and this version's note.
+        new_header.uint(12, end.previous);
+        if let Some(note) = &end.note {
+            new_header.bytes(13, note.as_bytes());
+        }
         if let Some(metadata) = &end.metadata {
             new_header.bytes(6, metadata.as_bytes());
         }

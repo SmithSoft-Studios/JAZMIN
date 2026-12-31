@@ -151,9 +151,10 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
   surfaces (JS/.NET built it, then ported to core/Python/C/Java); C#/TypeScript codegen (`--as cs|ts`) stays a
   JavaScript-CLI nicety. No format gate.
 - **File versions (#305 item 3):** `versions()` and open "as of" — the "what did the AI change?" feature.
-  **Design PR open** (#675, `docs/design/versions.md`): two optional `Header` fields (`previous`, `note`), additive
-  and backward-compatible, no crypto, no format-version bump. A per-row hash chain (tamper-evidence) is scoped out of
-  this design and would be its own proposal. Build only after the owner approves in #305/#675.
+  **Design approved (#675) and building** (`docs/design/versions.md`): two optional `Header` fields (`previous`,
+  `note`), additive and backward-compatible, no crypto, no format-version bump. A per-row hash chain
+  (tamper-evidence) is scoped out and would be its own proposal. **Rust core done** (`Reader::versions()`,
+  `OpenOptions::as_of`); the JavaScript/.NET libraries, the other bindings, the CLI and conformance fixtures follow.
 
 ### Phase 4 — verified origin and the root key
 
