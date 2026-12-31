@@ -159,6 +159,27 @@ public sealed class VersionsTests : IDisposable
         Assert.Equal(490, Ids(fixture).Length);
     }
 
+    [Theory]
+    [InlineData("js-versioned.jzm")]
+    [InlineData("dotnet-versioned.jzm")]
+    public void Reads_a_versioned_fixture_written_by_either_library(string name)
+    {
+        // js-versioned.jzm (js/scripts/make-versioned-fixtures.mjs) and dotnet-versioned.jzm (InteropTests) have the same
+        // content: v0 {1,2,3}, append {4,5} "added east africa", append {6} delete 1 "added NA, dropped 1". Reading each
+        // proves .NET reads the `previous`/`note` fields whichever library wrote them.
+        var fixture = System.IO.Path.Combine(Fixtures, name);
+        using (var r = JazminReader.Open(fixture))
+        {
+            var v = r.Versions();
+            Assert.Equal(new[] { 2, 1, 0 }, v.Select(x => x.Version).ToArray());
+            Assert.Equal(new[] { "added NA, dropped 1", "added east africa", "first write" }, v.Select(x => x.Note).ToArray());
+            Assert.Equal(new long[] { 5, 5, 3 }, v.Select(LiveRows).ToArray());
+        }
+        Assert.Equal(new long[] { 1, 2, 3 }, Ids(fixture, new JazminReadOptions { AsOf = 0 }));
+        Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, Ids(fixture, new JazminReadOptions { AsOf = 1 }));
+        Assert.Equal(new long[] { 2, 3, 4, 5, 6 }, Ids(fixture, new JazminReadOptions { AsOf = 2 }));
+    }
+
     private static readonly string Fixtures = FindFixtures();
 
     private static string FindFixtures()

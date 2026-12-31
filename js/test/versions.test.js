@@ -192,6 +192,28 @@ test('an old appended fixture enumerates by the backward scan (no previous field
   }
 });
 
+test('reads a versioned fixture written by either library, matching versioned-expected.json', () => {
+  // js-versioned.jzm (make-versioned-fixtures.mjs) and dotnet-versioned.jzm (the .NET InteropTests) hold the same
+  // versions; reading dotnet's proves JS reads the previous/note fields the .NET library writes, and vice versa.
+  const expected = JSON.parse(fs.readFileSync(path.join(fixtures, 'versioned-expected.json'), 'utf8'));
+  for (const name of ['js-versioned.jzm', 'dotnet-versioned.jzm']) {
+    const r = open(path.join(fixtures, name));
+    try {
+      assert.deepEqual(r.versions().map((v) => ({ version: v.version, note: v.note, rows: liveRows(v) })), expected.versions, name);
+    } finally {
+      r.close();
+    }
+    for (const [k, ids] of Object.entries(expected.asOf)) {
+      const rk = open(path.join(fixtures, name), { asOf: Number(k) });
+      try {
+        assert.deepEqual([...rk.rows()].map((x) => x.id).sort((a, b) => a - b), ids, `${name} asOf ${k}`);
+      } finally {
+        rk.close();
+      }
+    }
+  }
+});
+
 // The access fixtures need their key; prove the owner enumerates a released access fixture too.
 test('an old access-controlled appended fixture enumerates for the owner', () => {
   const r = open(path.join(fixtures, 'js-appended-access.jzm'), { key: keys.key });
