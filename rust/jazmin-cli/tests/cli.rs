@@ -401,3 +401,173 @@ fn apply_changes_needs_a_change_file() {
     let (_, _, code) = jazmin(&["apply-changes", PLAIN]);
     assert_eq!(code, 64);
 }
+
+// --- stored files, unlock tokens and key rotation ---
+
+#[test]
+fn put_get_and_list_a_stored_file() {
+    let dir = scratch("files");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "id,note\n1,x\n").unwrap();
+    let jzm = dir.join("doc.jzm");
+    let asset = dir.join("asset.txt");
+    std::fs::write(&asset, "hello stored file\n").unwrap();
+    let got = dir.join("got.txt");
+    let (jzm, csv, asset, got) = (jzm.to_str().unwrap(), csv.to_str().unwrap(), asset.to_str().unwrap(), got.to_str().unwrap());
+    assert_eq!(jazmin(&["create", jzm, "--from", csv]).2, 0);
+
+    let (out, err, code) = jazmin(&["put-file", jzm, "--path", "assets/a.txt", "--from", asset, "--media-type", "text/plain"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"stored\":\"assets/a.txt\""), "{out}");
+
+    let (list, _, code) = jazmin(&["list-files", jzm]);
+    assert_eq!(code, 0);
+    assert!(list.contains("assets/a.txt") && list.contains("text/plain"), "{list}");
+
+    let (bytes, _, code) = jazmin(&["get-file", jzm, "--path", "assets/a.txt"]);
+    assert_eq!(code, 0);
+    assert_eq!(bytes, "hello stored file\n", "stdout is the stored bytes");
+
+    assert_eq!(jazmin(&["get-file", jzm, "--path", "assets/a.txt", "--out", got]).2, 0);
+    assert_eq!(std::fs::read_to_string(got).unwrap(), "hello stored file\n");
+}
+
+#[test]
+fn get_file_needs_a_path() {
+    let dir = scratch("getfile-none");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "a\n1\n").unwrap();
+    let jzm = dir.join("d.jzm");
+    assert_eq!(jazmin(&["create", jzm.to_str().unwrap(), "--from", csv.to_str().unwrap()]).2, 0);
+    let (_, _, code) = jazmin(&["get-file", jzm.to_str().unwrap()]);
+    assert_eq!(code, 64);
+}
+
+#[test]
+fn rotate_key_changes_the_key() {
+    let dir = scratch("rotate-key");
+    let (k1, _, _) = jazmin(&["keygen"]);
+    let (k2, _, _) = jazmin(&["keygen"]);
+    let (k1, k2) = (k1.trim().to_owned(), k2.trim().to_owned());
+    let spec = dir.join("spec.json");
+    std::fs::write(&spec, r#"{"columns":[{"name":"id","type":"int","nullable":false}],"rows":[{"id":"1"}]}"#).unwrap();
+    let jzm = dir.join("k.jzm");
+    let (jzm, spec) = (jzm.to_str().unwrap(), spec.to_str().unwrap());
+    let env = [("K1", k1.as_str()), ("K2", k2.as_str())];
+    assert_eq!(jazmin_env(&["create", jzm, "--spec", spec, "--key-env", "K1"], &env).2, 0);
+
+    let (out, err, code) = jazmin_env(&["rotate-key", jzm, "--key-env", "K1", "--new-key-env", "K2"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"bytes\":"), "{out}");
+
+    assert_eq!(jazmin_env(&["count", jzm, "--key-env", "K1"], &env).2, 2, "the old key no longer opens it");
+    assert_eq!(jazmin_env(&["count", jzm, "--key-env", "K2"], &env).2, 0, "the new key opens it");
+}
+
+#[test]
+fn rotate_key_needs_a_new_secret() {
+    let dir = scratch("rotate-key-none");
+    let (k1, _, _) = jazmin(&["keygen"]);
+    let spec = dir.join("spec.json");
+    std::fs::write(&spec, r#"{"columns":[{"name":"id","type":"int","nullable":false}],"rows":[]}"#).unwrap();
+    let jzm = dir.join("k.jzm");
+    let (jzm, spec) = (jzm.to_str().unwrap(), spec.to_str().unwrap());
+    let env = [("K1", k1.trim())];
+    assert_eq!(jazmin_env(&["create", jzm, "--spec", spec, "--key-env", "K1"], &env).2, 0);
+    // No --new-key / --new-password: the core refuses (a validation error, not a crash).
+    let (_, _, code) = jazmin_env(&["rotate-key", jzm, "--key-env", "K1"], &env);
+    assert_eq!(code, 6);
+}
+
+#[test]
+fn rotate_owner_key_gives_new_keys_and_retires_the_old() {
+    let dir = scratch("rotate-owner");
+    let (owner, _, _) = jazmin(&["keygen"]);
+    let owner = owner.trim().to_owned();
+    let (access, _, _) = jazmin_env(&["keygen", "--access", "--owner-key-env", "O"], &[("O", &owner)]);
+    let access = access.trim().to_owned();
+    let spec = dir.join("s.json");
+    std::fs::write(
+        &spec,
+        r#"{"columns":[{"name":"ward","type":"string","nullable":false},{"name":"v","type":"int"}],
+            "rows":[{"ward":"W1","v":"1"}],
+            "access":{"partitionBy":"ward","grants":[{"key":{"env":"ACC"}}]}}"#,
+    )
+    .unwrap();
+    let jzm = dir.join("s.jzm");
+    let (jzm, spec) = (jzm.to_str().unwrap(), spec.to_str().unwrap());
+    let env = [("O", owner.as_str()), ("ACC", access.as_str())];
+    assert_eq!(jazmin_env(&["create", jzm, "--spec", spec, "--key-env", "O"], &env).2, 0);
+
+    let (out, err, code) = jazmin_env(&["rotate-owner-key", jzm, "--key-env", "O"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"ownerKey\":\"jzk1-") && out.contains("\"key\":\"jza1-"), "{out}");
+    // The old owner key no longer opens the new version.
+    assert_eq!(jazmin_env(&["count", jzm, "--key-env", "O"], &env).2, 2);
+}
+
+#[test]
+fn keygen_makes_unlock_tokens() {
+    let (u, _, code) = jazmin(&["keygen", "--unlock-token"]);
+    assert_eq!(code, 0);
+    assert!(u.trim().starts_with("jzu1-"), "{u}");
+    let (f, _, code) = jazmin(&["keygen", "--file-unlock-token"]);
+    assert_eq!(code, 0);
+    assert!(f.trim().starts_with("jzf1-"), "{f}");
+    // Two kinds at once is a usage error.
+    assert_eq!(jazmin(&["keygen", "--access", "--unlock-token"]).2, 64);
+}
+
+#[test]
+fn an_online_key_needs_an_unlock_token_the_owner_issues() {
+    let dir = scratch("online-token");
+    let (owner, _, _) = jazmin(&["keygen"]);
+    let owner = owner.trim().to_owned();
+    let (access, _, _) = jazmin_env(&["keygen", "--access", "--owner-key-env", "O"], &[("O", &owner)]);
+    let access = access.trim().to_owned();
+    let (token, _, _) = jazmin(&["keygen", "--unlock-token"]);
+    let token = token.trim().to_owned();
+    // A shared file whose one grant is online: the access key opens it only with an unlock token.
+    let spec = dir.join("s.json");
+    std::fs::write(
+        &spec,
+        r#"{"columns":[{"name":"ward","type":"string","nullable":false},{"name":"v","type":"int"}],
+            "rows":[{"ward":"W1","v":"1"}],
+            "access":{"partitionBy":"ward","grants":[{"key":{"env":"ACC"},"unlockToken":{"env":"TOK"}}]}}"#,
+    )
+    .unwrap();
+    let jzm = dir.join("s.jzm");
+    let (jzm, spec) = (jzm.to_str().unwrap(), spec.to_str().unwrap());
+    let env = [("O", owner.as_str()), ("ACC", access.as_str()), ("TOK", token.as_str())];
+    assert_eq!(jazmin_env(&["create", jzm, "--spec", spec, "--key-env", "O"], &env).2, 0);
+
+    // Without a token, the online key is refused (exit 3, unlock required).
+    assert_eq!(jazmin_env(&["count", jzm, "--key-env", "ACC"], &env).2, 3);
+
+    // The owner issues the token for the access key; the key then reads with it.
+    let (issued, err, code) = jazmin_env(&["issue-unlock-token", jzm, "--key-env", "O", "--access-key-env", "ACC"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert!(issued.trim().starts_with("jzu1-"), "{issued}");
+
+    let (listed, _, code) = jazmin_env(&["list-unlock-tokens", jzm, "--key-env", "O"], &env);
+    assert_eq!(code, 0);
+    assert!(listed.contains("jzu1-"), "{listed}");
+
+    let read = [("ACC", access.as_str()), ("TK", issued.trim())];
+    let (count, _, code) = jazmin_env(&["count", jzm, "--key-env", "ACC", "--unlock-token-env", "TK"], &read);
+    assert_eq!(code, 0, "the issued token opens the online key");
+    assert!(count.contains("\"count\":1"), "{count}");
+}
+
+#[test]
+fn issue_unlock_token_needs_an_access_key() {
+    // The owner key is given (so resolution passes) but no access key: a usage error before any work.
+    let (_, _, code) = jazmin_env(&["issue-unlock-token", PLAIN, "--key-env", "O"], &[("O", "jzk1-whatever")]);
+    assert_eq!(code, 64);
+}
+
+#[test]
+fn issue_file_unlock_token_needs_a_lock() {
+    let (_, _, code) = jazmin(&["issue-file-unlock-token", PLAIN, "--key-env", "NOPE"]);
+    assert_eq!(code, 64);
+}

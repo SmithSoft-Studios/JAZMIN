@@ -6927,7 +6927,32 @@ jazmin write-changes board.jzm --changes fix.json --out fix.jzc --key-env READER
 jazmin apply-changes board.jzm --change fix.jzc --key-env OWNER
 ```
 
-Stored-file `get`/`put`/`list`, unlock tokens and key rotation are being added next.
+Stored files, the owner's key service and key rotation round out the tool:
+
+```bash
+jazmin list-files <file>
+jazmin get-file  <file> --path P [--out O]                 # a stored file's bytes, streamed
+jazmin put-file  <file> --path P --from DATA [--media-type T] [--groups g,h] [--lock L]
+
+jazmin issue-unlock-token      <file> --access-key-env NAME   # for an online access key (prints a token)
+jazmin list-unlock-tokens      <file>
+jazmin issue-file-unlock-token <file> --lock L                # for an online file lock (prints a token)
+jazmin list-file-unlock-tokens <file>
+
+jazmin rotate-key       <file> (--new-key-env NAME | --new-password-env NAME) [--kdf-iterations N]
+jazmin rotate-owner-key <file> [--new-owner-key-env NAME]
+```
+
+- `put-file` stores a file (one already at that path takes its place), streamed from disk a block at a time; `get-file`
+  reads one back, to a file with `--out` or to stdout; `list-files` lists them (the same as `inspect --what files`).
+- The **unlock-token** commands are the owner's side of online keys and locks (spec 7.7, 6.8.2): the owner issues a
+  token for an online access key or file lock (which the reader then opens the file with), or lists the tokens it has
+  issued. They need the owner key, and they **print** the token — its whole purpose. `keygen --unlock-token` and
+  `keygen --file-unlock-token` mint the tokens an online grant or lock names when a file is created.
+- `rotate-key` re-encrypts a key- or password-protected file with a **new secret you supply** (the old one no longer
+  opens it). `rotate-owner-key` gives a shared file a **new owner key** and a fresh access key for every grant, and
+  prints them to give out again; the old owner key and the old access keys no longer open the new version. Both are
+  how you respond to a leaked key.
 
 ## 26. Publisher signatures: who published a file
 

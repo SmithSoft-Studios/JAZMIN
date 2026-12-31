@@ -1,8 +1,9 @@
 //! The JAZMIN command-line tool (`jazmin`): drives JAZMIN operations from a shell or an agent, over the Rust core
 //! (docs/design/cli.md, #670). The read surface is inspect, schema, query, count, verify, check and keygen; the
 //! write surface is create, append, compact and convert; the management surface is update (change a shared file's
-//! rows, masks, grants, locks and settings) and the change-file flow write-changes / apply-changes (stored files and
-//! key rotation follow).
+//! rows, masks, grants, locks and settings), the change-file flow write-changes / apply-changes, stored files
+//! (put-file / get-file / list-files), the owner's unlock tokens for online keys and locks, and key rotation
+//! (rotate-key / rotate-owner-key).
 //!
 //! Output is JSON on stdout (so an agent can parse it); diagnostics go to stderr. The process exit code is the C
 //! status of the first failure (6.1 of the design), so a script can branch on the kind of failure without parsing
@@ -97,7 +98,10 @@ Read commands:
   verify <file>     Who published the file (its signature) and that it is unchanged.
   check <file> [--quick]
                     That every section is intact, with the key.
-  keygen [--access] A new key, or an access key from an owner key (--access).
+  keygen [--access | --unlock-token | --file-unlock-token]
+                    A new owner key; an access key from an owner key (--access);
+                    or an unlock token for an online key (--unlock-token) or an
+                    online lock (--file-unlock-token).
 
 Write commands:
   create <file> (--from DATA | --spec SPEC.json)
@@ -128,13 +132,34 @@ Management commands (shared files, spec 7.6/7.9/11):
                     happen and writes nothing. Reports updated/added/deleted and
                     the conflicts and refusals.
 
+Stored files (spec 6.8):
+  list-files <file> The files stored in the document, as JSON.
+  get-file <file> --path P [--out O]
+                    A stored file's bytes, to a file (--out) or stdout.
+  put-file <file> --path P --from DATA [--media-type T] [--groups g,h] [--lock L]
+                    Store a file (one at that path takes its place). Needs the key.
+
+The owner's key service and keys (spec 7.7, 6.8.2, 7.4) — all need the owner key:
+  issue-unlock-token <file> --access-key-(file|env|stdin) ...
+                    An unlock token for an online access key (prints the token).
+  list-unlock-tokens <file>
+  issue-file-unlock-token <file> --lock L
+                    An unlock token for an online file lock (prints the token).
+  list-file-unlock-tokens <file>
+  rotate-key <file> (--new-key-* | --new-password-*) [--kdf-iterations N]
+                    Re-encrypt a key/password file with a new secret you supply.
+  rotate-owner-key <file> [--new-owner-key-*]
+                    A shared file: a new owner key and a fresh access key for each
+                    grant (prints them, to give out again).
+
 In a spec, a shared file's secrets never hold the value: a grant's key, a lock's
 password and a revoked key each name an environment variable ({\"env\":\"NAME\"})
 or a file ({\"file\":\"PATH\"}) that holds it.
 
-Secrets (never on the command line): for a key, password or unlock token, give
-  --key-file PATH | --key-env NAME | --key-stdin   (same for --password-* and
-  --unlock-token-*, and --owner-key-* for keygen --access). One secret via stdin.
+Secrets (never on the command line): for any secret, give
+  --key-file PATH | --key-env NAME | --key-stdin   (the same for --password-*,
+  --unlock-token-*, --access-key-*, --new-key-*, --new-password-*, --owner-key-*
+  and --new-owner-key-*). At most one secret may come from stdin.
 
 Every failure's exit code is its kind: 1 format, 2 key, 3 unlock-required,
 4 access-expired, 5 file-locked, 6 validation, 7 unsupported, 8 io; 64 usage.
@@ -183,6 +208,15 @@ fn run(argv: &[String]) -> Result<(), Fail> {
         "convert" => commands::convert(rest),
         "write-changes" => commands::write_changes_file(rest),
         "apply-changes" => commands::apply_changes_file(rest),
+        "list-files" => commands::list_files(rest),
+        "get-file" => commands::get_file(rest),
+        "put-file" => commands::put_file(rest),
+        "issue-unlock-token" => commands::issue_unlock_token_cmd(rest),
+        "list-unlock-tokens" => commands::list_unlock_tokens_cmd(rest),
+        "issue-file-unlock-token" => commands::issue_file_unlock_token_cmd(rest),
+        "list-file-unlock-tokens" => commands::list_file_unlock_tokens_cmd(rest),
+        "rotate-key" => commands::rotate_key_cmd(rest),
+        "rotate-owner-key" => commands::rotate_owner_key_cmd(rest),
         other => Err(Fail::Usage(format!("unknown command '{other}'; run 'jazmin help'"))),
     }
 }

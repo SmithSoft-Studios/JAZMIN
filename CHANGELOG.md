@@ -16,16 +16,22 @@ numbers: their releases are under "Python package" and "Java library" headings.
   locks), `append`, `compact` and `convert` (between a data file and a `.jzm`, by the extensions). The management
   surface is `update` (delete rows by a filter, set or clear masks, grant or revoke access keys, add or change locks,
   and set the document's edit settings) and the change-file flow `write-changes` (a reader's key proposes changes) /
-  `apply-changes` (the owner applies them, with `--dry-run`). All print JSON on stdout. Secrets (key, password, unlock
-  token) are taken from a file, an environment variable or stdin, **never** from an argument, and a shared file's grant
-  keys, lock passwords and revoked keys never hold their value in a spec either — each names an environment variable
-  (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`). The exit code is the kind of failure (the C statuses, and `64` for a
-  usage error); `create` is atomic (a refused write leaves no file). The tool is now a writer in the conformance suite's
-  `write` **and `sequences`** levels — it writes every case (the sequences ones step by step: append, update, the
-  change-file flow, and the writer lock a `hold`/`release` makes beside the file) and the JavaScript and .NET libraries
-  read every file back (the CI job "Core writes, JavaScript and .NET read"). Stored-file get/put/list, unlock tokens and
-  key rotation follow. See `docs/USER-GUIDE.md` §25.2 and the design in `docs/design/cli.md`. **No format or crypto
-  change.**
+  `apply-changes` (the owner applies them, with `--dry-run`); stored files are `put-file` / `get-file` (streamed) /
+  `list-files`; the owner's key service is `issue-unlock-token` / `list-unlock-tokens` and `issue-file-unlock-token` /
+  `list-file-unlock-tokens` for online keys and locks; and key rotation is `rotate-key` (a new key or password you
+  supply) and `rotate-owner-key` (a new owner key and a fresh access key for each grant). `keygen` also mints the
+  unlock tokens an online grant or lock needs (`--unlock-token`, `--file-unlock-token`). All print JSON on stdout
+  (`keygen` and the issue/rotate-owner commands print the new secret, their whole purpose). Secrets (key, password,
+  unlock token, access key, the new keys) are taken from a file, an environment variable or stdin, **never** from an
+  argument, and a shared file's grant keys, lock passwords and revoked keys never hold their value in a spec either —
+  each names an environment variable (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`). The exit code is the kind of
+  failure (the C statuses, and `64` for a usage error); `create` is atomic (a refused write leaves no file). The tool
+  is a writer in the conformance suite's `write` **and `sequences`** levels — it writes every case (the sequences ones
+  step by step: append, update, the change-file flow, and the writer lock a `hold`/`release` makes beside the file) and
+  the JavaScript and .NET libraries read every file back (the CI job "Core writes, JavaScript and .NET read"). This
+  completes the tool's write and management surface; the read-side `schema --as` code generation and `query --shape`
+  export remain. See `docs/USER-GUIDE.md` §25.2 and the design in `docs/design/cli.md`. **No format change** (the key
+  rotation and unlock-token commands drive the core's existing, already-reviewed crypto; no crypto behaviour changes).
 - **C and C++: the C library given out as a per-system archive (`#572`, step 1, work in progress).** The JAZMIN C
   library (`rust/jazmin-c`) is now packaged for release on its own — the first time the C interface is given out
   (`docs/design/c-header.md`, decision 5). A workflow (`.github/workflows/c-package.yml`) builds the library, shared and
