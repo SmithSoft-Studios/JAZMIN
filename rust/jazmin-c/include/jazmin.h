@@ -314,11 +314,11 @@ jazmin_status jazmin_describe(const struct jazmin_reader *reader,
                               struct jazmin_error **error);
 
 /*
- The file's versions, newest first (spec 11.3), as a JSON array in out (its own jazmin_buffer, freed with
- jazmin_buffer_free). Each is {"version" (0 is the full write, k the file after k appends), "writtenAt" (ISO 8601),
+ The file's versions, newest first (spec 11.3), as a JSON array in *out (its own jazmin_buffer, freed with
+ jazmin_buffer_free): each {"version" (0 is the full write, k the file after k appends), "writtenAt" (ISO 8601),
  "note" (null when none), "rows": [{"table", "rows"}] (each table's live row count)}. Open an earlier version by
- passing {"asOf": k} as the options_json of jazmin_open_path / jazmin_open_memory. For an access-controlled file this
- needs the owner key. The same JSON the command-line tool's `versions` prints.
+ passing {"asOf": k} as the options_json of jazmin_open_path / jazmin_open_memory. For an access-controlled file
+ this needs the owner key. The same JSON the command-line tool's versions prints.
  */
 jazmin_status jazmin_versions(const struct jazmin_reader *reader,
                               struct jazmin_buffer *out,
