@@ -2,3 +2,4 @@
 .swiftpm/
 # Copied from rust/jazmin-c/include at build time (see README); never committed, so it can't drift from the source.
 Sources/CJazmin/jazmin.h
+Sources/CJazminTestRoots/jazmin.h

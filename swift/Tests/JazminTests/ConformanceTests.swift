@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import CJazminTestRoots
 @testable import Jazmin
 
 // The shared conformance suite (spec/conformance), through the Swift package. A case names a file, how to open it, one
@@ -9,19 +10,21 @@ import Foundation
 //
 // This step covers reading: open, count, describe, find/rows, get, verify, read-all, the access-control views
 // (access, locks, masked), opening a lock (unlock), reading a masked column as one column (merged), the stored files
-// (files, actions, read-file, read-file-range, package, saved shapes) and running an export shape (shape, to JSON and
-// to XML). The plain, query, encrypted, shared, merged and files levels pass in full. The signed level's publisher
-// checks (verify-publisher), and send (a write), wait for a later slice, and are recorded as deferred rather than
-// run. An operation the suite grows that is neither supported nor deferred fails the run, so nothing slips through.
+// (files, actions, read-file, read-file-range, package, saved shapes), running an export shape (shape, to JSON and to
+// XML) and checking publisher signatures (verify-publisher). The plain, query, encrypted, shared, merged, files and
+// signed levels all pass in full — every reading level the suite has. Only send (a write) waits for a later slice and
+// is recorded as deferred. An operation the suite grows that is neither supported nor deferred fails the run, so
+// nothing slips through.
 final class ConformanceTests: XCTestCase {
     // Operations this slice performs.
     static let supported: Set<String> = [
         "open", "count", "describe", "find", "rows", "get", "verify", "read-all",
         "access", "locks", "masked", "merged",
         "files", "actions", "package", "shapes", "shape", "read-file", "read-file-range",
+        "verify-publisher",
     ]
-    // Operations a later slice will perform; recorded as deferred here, not run.
-    static let deferred: Set<String> = ["send", "verify-publisher"]
+    // Operations a later slice (writing) will perform; recorded as deferred here, not run.
+    static let deferred: Set<String> = ["send"]
 
     func testPlainLevel() throws { try runLevel("plain") }
     func testQueryLevel() throws { try runLevel("query") }
@@ -29,6 +32,7 @@ final class ConformanceTests: XCTestCase {
     func testSharedLevel() throws { try runLevel("shared") }
     func testMergedLevel() throws { try runLevel("merged") }
     func testFilesLevel() throws { try runLevel("files") }
+    func testSignedLevel() throws { try runLevel("signed") }
 
     // MARK: - Running a level
 
@@ -105,6 +109,13 @@ final class ConformanceTests: XCTestCase {
         let doIt = c.member("do") ?? .object([])
         let op = doIt.member("op")?.string ?? "open"
         let name = c.member("table")?.string ?? doIt.member("table")?.string
+
+        // verify-publisher checks a file's signatures on the C interface directly; it opens no reader (the path is
+        // used whether the case runs by path or from memory).
+        if op == "verify-publisher" {
+            return try verifyPublisher(doIt, open: c.member("open") ?? .object([]), path: path)
+        }
+
         let options = try openOptions(c.member("open") ?? .object([]))
 
         let reader: JazminReader
@@ -442,6 +453,106 @@ final class ConformanceTests: XCTestCase {
             options.now = Date(timeIntervalSince1970: Double(isoToMillis(now)) / 1000.0)
         }
         return options
+    }
+
+    // MARK: - Publisher signatures (spec 4.4)
+
+    private func verifyPublisher(_ doIt: JSONValue, open: JSONValue, path: String) throws -> JSONValue {
+        let secrets = try resolve(open)
+
+        var optionPairs: [(String, JSONValue)] = []
+        if let list = doIt.member("revocationList")?.string {
+            optionPairs.append(("revocationList", .string(try specText(list))))
+        }
+        if let answer = doIt.member("statusAnswer") {
+            let text = try specText(answer.member("file")?.string ?? "")
+            optionPairs.append(("statusAnswer", .object([("answer", .string(text)), ("nonce", answer.member("nonce") ?? .null)])))
+        }
+        let optionsJSON = optionPairs.isEmpty ? nil : JSONValue.object(optionPairs).serialized()
+
+        // The roots, concatenated into one blob with each length kept, in order.
+        var blob: [UInt8] = []
+        var lengths: [Int] = []
+        for root in doIt.member("roots")?.array ?? [] {
+            let bytes = try specBytes(root.string ?? "")
+            blob.append(contentsOf: bytes)
+            lengths.append(bytes.count)
+        }
+
+        let result = try callVerifyPublisher(
+            path: path,
+            key: secrets.member("key")?.string,
+            password: secrets.member("password")?.string,
+            optionsJSON: optionsJSON,
+            blob: blob,
+            lengths: lengths,
+            arc: doIt.member("arc")?.string ?? "",
+            at: isoToMillis(doIt.member("at")?.string ?? "")
+        )
+        return .object([("publisher", reshapePublisher(try JSONValue.parse(result)))])
+    }
+
+    // The result reshaped the way the suite writes it: the top-level fields and the publisher's own `who` fields in
+    // one object, the cosigners each reduced to `who`, and a status answer to {status, from} or null. Absent fields
+    // are null (the suite writes what is not there as null).
+    private func reshapePublisher(_ r: JSONValue) -> JSONValue {
+        func who(_ p: JSONValue) -> [(String, JSONValue)] {
+            ["name", "organization", "registration", "country", "domain", "kind"].map { ($0, p.member($0) ?? .null) }
+        }
+        var pairs: [(String, JSONValue)] = []
+        for field in ["status", "reason", "code", "documentKind", "credential", "signedAt", "timestamp", "facts", "checkedAt"] {
+            pairs.append((field, r.member(field) ?? .null))
+        }
+        pairs.append(contentsOf: who(r.member("publisher") ?? .object([])))
+        pairs.append(("cosigners", .array((r.member("cosigners")?.array ?? []).map { .object(who($0)) })))
+        pairs.append(("factsNeedKey", r.member("factsNeedKey") ?? .null))
+        if let stored = r.member("statusAnswer"), !stored.isNull {
+            pairs.append(("statusAnswer", .object([("status", stored.member("status") ?? .null), ("from", stored.member("from") ?? .null)])))
+        } else {
+            pairs.append(("statusAnswer", .null))
+        }
+        return .object(pairs)
+    }
+
+    private func callVerifyPublisher(path: String, key: String?, password: String?, optionsJSON: String?,
+                                     blob: [UInt8], lengths: [Int], arc: String, at: Int64) throws -> String {
+        var outData: UnsafeMutablePointer<UInt8>?
+        var outLen = 0
+        var errorText: UnsafeMutablePointer<CChar>?
+        let sizes = lengths.map { size_t($0) }
+        let status = blob.withUnsafeBufferPointer { body in
+            sizes.withUnsafeBufferPointer { sizesPtr in
+                withOptionalCString(path) { p in withOptionalCString(key) { k in
+                    withOptionalCString(password) { pw in withOptionalCString(optionsJSON) { o in
+                        withOptionalCString(arc) { a in
+                            jztest_verify_publisher(p, k, pw, o, body.baseAddress, sizesPtr.baseAddress,
+                                                    size_t(lengths.count), a, at, &outData, &outLen, &errorText)
+                        }
+                    }}
+                }}
+            }
+        }
+        if status != 0 {
+            let message = errorText.map { String(cString: $0) } ?? "failed"
+            if let errorText { jztest_free(errorText) }
+            throw JazminError(kind: .init(rawValue: status), message: message)
+        }
+        defer { if let outData { jztest_free(outData) } }
+        guard let outData else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: outData, count: outLen), as: UTF8.self)
+    }
+
+    private func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+        if let value { return value.withCString { body($0) } }
+        return body(nil)
+    }
+
+    private func specText(_ relative: String) throws -> String {
+        try readText(specRoot() + "/" + relative).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func specBytes(_ relative: String) throws -> [UInt8] {
+        [UInt8](try Data(contentsOf: URL(fileURLWithPath: specRoot() + "/" + relative)))
     }
 
     // MARK: - $ref resolution

@@ -9,16 +9,18 @@ carrying a prebuilt XCFramework for Apple platforms, in its own repository — i
 
 > **Status:** reading (#571). The package opens files and reads them — `query` (rows as an Arrow IPC stream), `count`,
 > `describe`, `export`/`exportCSV`, `row`/`rows`, `readFile`/`openFile` (stored files), `verify`, `unlock` (open a
-> lock) and `shapeSchema` — and passes the shared conformance suite's `plain`, `query`, `encrypted`, `shared`,
-> `merged` and `files` levels in full. Publisher verification (`signed`) comes next, then writing, then packaging.
+> lock) and `shapeSchema` — and passes **every reading level the shared conformance suite has** (`plain`, `query`,
+> `encrypted`, `shared`, `merged`, `files` and `signed`) in full. Writing comes next, then packaging.
 
 ## Building and testing from a checkout
 
 You need a Swift toolchain (6.x or 5.9+) and Rust. First build the C library and copy its header beside the module map:
 
 ```sh
-(cd rust && cargo build --release --package jazmin-c)
+# --features test-roots so the signed level's verify-publisher cases can link jazmin_test_verify_publisher.
+(cd rust && cargo build --release --package jazmin-c --features test-roots)
 cp rust/jazmin-c/include/jazmin.h swift/Sources/CJazmin/jazmin.h
+cp rust/jazmin-c/include/jazmin.h swift/Sources/CJazminTestRoots/jazmin.h
 ```
 
 Then, from `swift/`:
@@ -41,11 +43,12 @@ run on CI.
 ```sh
 # Build the Linux C library (keep the heavy target dir off a Windows bind mount — it is far slower there):
 docker run --rm -e CARGO_TARGET_DIR=/ct -v "$PWD":/w -w /w/rust rust:latest \
-  bash -c "cargo build --release --package jazmin-c && cp /ct/release/libjazmin_c.so /w/rust/target/release/"
+  bash -c "cargo build --release --package jazmin-c --features test-roots && cp /ct/release/libjazmin_c.so /w/rust/target/release/"
 # Then test in a Swift container. Use swift:latest, not an older tag: the glibc the two images carry must match (a
 # rust:latest .so needs glibc 2.38+, which swift:latest (Ubuntu 24.04) has but swift:5.9 (22.04) does not):
 docker run --rm -v "$PWD":/w -w /w/swift swift:latest bash -c '
   cp ../rust/jazmin-c/include/jazmin.h Sources/CJazmin/jazmin.h &&
+  cp ../rust/jazmin-c/include/jazmin.h Sources/CJazminTestRoots/jazmin.h &&
   swift test --scratch-path /tmp/build \
     -Xlinker -L/w/rust/target/release -Xlinker -rpath -Xlinker /w/rust/target/release'
 ```
@@ -56,6 +59,9 @@ rewritten, and use the checkout's absolute path in place of `"$PWD"`.
 ## Layout
 
 - `Sources/CJazmin/` — the C interface as a Swift module (a module map; the header is copied in, not committed).
+- `Sources/CJazminTestRoots/` — a test-only C shim over `jazmin_test_verify_publisher` (the test-roots entry for
+  publisher verification, not in the public header). Presents a primitive-only boundary to Swift so it does not clash
+  with `CJazmin`; its `jazmin.h` is copied in at build time, like `CJazmin`'s.
 - `Sources/Jazmin/` — the Swift API.
 - `Tests/JazminTests/` — the tests, including the shared conformance suite (`ConformanceTests.swift`). The suite
   compares decoded cell values, so the tests decode the query's Arrow IPC with a small reader kept to the test target

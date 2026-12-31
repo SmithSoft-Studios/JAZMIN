@@ -35,16 +35,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # --features test-roots so jazmin_test_verify_publisher is present for the signed level's verify-publisher cases
+      # (the test shim CJazminTestRoots links it). It is not in the public header and is for the tests only.
       - name: Build the C library from this repository
         working-directory: rust
-        run: cargo build --release --locked --package jazmin-c
+        run: cargo build --release --locked --package jazmin-c --features test-roots
 
       # @rpath so the test binary can find the dylib at run time via the -rpath passed to `swift test` below; a plain
-      # install name would not be found outside the standard search paths.
+      # install name would not be found outside the standard search paths. The header goes beside both module maps.
       - name: Make the C library loadable at an rpath and give the package its header
         run: |
           install_name_tool -id @rpath/libjazmin_c.dylib rust/target/release/libjazmin_c.dylib
           cp rust/jazmin-c/include/jazmin.h swift/Sources/CJazmin/jazmin.h
+          cp rust/jazmin-c/include/jazmin.h swift/Sources/CJazminTestRoots/jazmin.h
 
       - name: swift test
         working-directory: swift
