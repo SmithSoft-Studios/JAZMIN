@@ -61,6 +61,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
   (whole and a batch at a time), and a C++ program built from the archive alone links `jazmin::jazmin`.
   [USER-GUIDE §32](docs/USER-GUIDE.md) is the guide. **New optional header over the existing C interface — no format or
   crypto change.**
+- **Swift: the beginnings of a binding (`#571`, step 1, foundation, work in progress).** A SwiftPM package (`swift/`) on
+  the C interface, following the approved design ([docs/design/swift.md](docs/design/swift.md)): a `CJazmin` module over
+  `jazmin.h`, a `Jazmin` module with `JazminError` (whose `Kind` is a struct of static members, not an enum, so a status
+  from a newer core round-trips rather than trapping) and `JazminReader`'s open/close/`deinit` lifetime. A new workflow
+  (`.github/workflows/swift.yml`) builds the C library on a macOS runner and runs `swift test` against it; the
+  platform-neutral part also builds and tests on Linux in the official Swift container (`swift/README.md`). Reading a
+  file's rows, then writing, follow in later slices; the published package (a binary XCFramework, in its own repository)
+  is a release-time matter. **New binding over the existing C interface — no format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /
