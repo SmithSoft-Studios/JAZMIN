@@ -150,10 +150,16 @@ surface is built (`inspect`, `schema`, `query`, `count`, `verify`, `check`, `key
 file/env/stdin never argv; exit code = the C status). The description a file gives is now built once in the core
 (`jazmin::describe`), shared by the C bindings and the tool. The first write slice is built: `create` (import
 JSON/JSONL/CSV/XML with `--from`, or a full write spec with `--spec`), `append`, `compact` and `convert`; `create` is
-atomic (a refused write leaves no file); and the tool is now a writer in the conformance suite's `write` level — it
-writes every case and the JavaScript and .NET libraries read the files back (CI job "Core writes, JavaScript and .NET
-read"). The management surface (change files, stored-file get/put/list, locks and unlock tokens, key rotation) and the
-`sequences` level follow. No format or crypto change.
+atomic (a refused write leaves no file). The management surface is built: `update` (delete by a filter, set/clear
+masks, grant/revoke access keys, add/change locks, document edit settings) and the change-file flow `write-changes` /
+`apply-changes` (`--dry-run`); `create`/`append`/`update` take a shared file's access, grants, column groups, masks
+and locks from the spec, with grant keys, lock passwords and revoked keys named as `{"env":...}`/`{"file":...}` (never
+in the spec, never argv). The tool is now a writer in the conformance suite's `write` **and `sequences`** levels — it
+writes every case (the sequences ones step by step: append/update, the change-file flow, and the writer lock a
+`hold`/`release` makes beside the file) and the JavaScript and .NET libraries read every file back (CI job "Core
+writes, JavaScript and .NET read"). Still to add (a later slice): stored-file put/get/list, unlock-token issue/list,
+key rotation (rotate-key/rotate-owner-key); and the smaller read-side gaps (schema `--as` codegen, query `--shape`
+export, `get --row`, `explain`, `advise`). No format or crypto change.
 
 ## Renderer fixes in 1.8.4 (1.7.7)
 

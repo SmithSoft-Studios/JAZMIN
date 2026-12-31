@@ -6902,8 +6902,32 @@ jazmin append people.jzm --from newcomers.json
 jazmin convert people.jzm people.json
 ```
 
-The management surface (change files, stored-file `get`/`put`/`list`, locks and unlock tokens, key rotation) is being
-added next, with the conformance suite's `sequences` level.
+The management surface changes a shared file and moves changes between a reader and the owner:
+
+```bash
+jazmin update <file> (--spec SPEC.json | --delete FILTER [--metadata JSON])
+jazmin write-changes <file> --changes CHANGES.json --out CHANGE.jzc
+jazmin apply-changes <file> --change CHANGE.jzc [--overwrite] [--dry-run]
+```
+
+- `update` changes a file with the owner key or password: a `--spec` carries the whole change — delete rows by a
+  filter (spec 9), set or clear a column's mask, grant more access keys or `revoke` some, add or change locks, and set
+  the document's `edit` settings (spec 7.9) — while `--delete` and `--metadata` make a small change without one.
+- `write-changes` lets a reader's key propose changes (rows to `update`, `add` or `delete`) as a **change file**; the
+  owner reviews it and `apply-changes` applies it, reporting how many rows were updated, added and deleted and how
+  many conflicted or were refused. `--dry-run` reports what would happen and writes nothing.
+- In a spec, a shared file's secrets never hold their value: a grant's `key`, a lock's `password` and a revoked key
+  each name an environment variable (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`), so a spec can be kept or shared
+  without the keys in it.
+
+```bash
+# The owner makes a shared file whose 'note' a granted key may change, that key proposes a change, the owner applies it.
+jazmin create board.jzm --spec board-spec.json --key-env OWNER          # grants name keys via {"env":"..."}
+jazmin write-changes board.jzm --changes fix.json --out fix.jzc --key-env READER
+jazmin apply-changes board.jzm --change fix.jzc --key-env OWNER
+```
+
+Stored-file `get`/`put`/`list`, unlock tokens and key rotation are being added next.
 
 ## 26. Publisher signatures: who published a file
 

@@ -260,3 +260,144 @@ fn convert_between_two_data_files_is_a_usage_error() {
     let (_, _, code) = jazmin(&["convert", csv.to_str().unwrap(), dir.join("out.json").to_str().unwrap()]);
     assert_eq!(code, 64);
 }
+
+// --- the management surface: update, write-changes, apply-changes ---
+
+/// Runs `jazmin` with some environment variables set, returning (stdout, stderr, exit code).
+fn jazmin_env(args: &[&str], env: &[(&str, &str)]) -> (String, String, i32) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jazmin"));
+    command.args(args);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let output = command.output().expect("run jazmin");
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code().unwrap_or(-1),
+    )
+}
+
+#[test]
+fn update_deletes_rows_by_a_filter() {
+    let dir = scratch("update-delete");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "id,country,score\n1,ZA,50\n2,BW,70\n").unwrap();
+    let jzm = dir.join("u.jzm");
+    let (jzm, csv) = (jzm.to_str().unwrap(), csv.to_str().unwrap());
+    assert_eq!(jazmin(&["create", jzm, "--from", csv]).2, 0);
+
+    let (out, err, code) = jazmin(&["update", jzm, "--delete", r#"{"country":"BW"}"#]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"deleted\":1"), "{out}");
+    assert!(jazmin(&["count", jzm]).0.contains("\"count\":1"), "one row left");
+}
+
+#[test]
+fn update_needs_a_change() {
+    let dir = scratch("update-none");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "a\n1\n").unwrap();
+    let jzm = dir.join("u.jzm");
+    let (jzm, csv) = (jzm.to_str().unwrap(), csv.to_str().unwrap());
+    assert_eq!(jazmin(&["create", jzm, "--from", csv]).2, 0);
+    let (_, _, code) = jazmin(&["update", jzm]);
+    assert_eq!(code, 64);
+}
+
+#[test]
+fn a_grant_key_in_a_spec_must_name_an_env_or_a_file() {
+    // A shared file's grant key is a secret: a literal value in the spec is refused, and no file is left.
+    let dir = scratch("grant-literal");
+    let spec = dir.join("spec.json");
+    std::fs::write(
+        &spec,
+        r#"{"columns":[{"name":"a","type":"int","nullable":false}],"rows":[{"a":"1"}],
+            "access":{"grants":[{"key":"jza1-not-a-reference"}]}}"#,
+    )
+    .unwrap();
+    let jzm = dir.join("g.jzm");
+    let (_, err, code) = jazmin_env(
+        &["create", jzm.to_str().unwrap(), "--spec", spec.to_str().unwrap(), "--key-env", "OWNER"],
+        &[("OWNER", "ignored")],
+    );
+    assert_eq!(code, 64, "{err}");
+    assert!(!jzm.exists(), "no file is left");
+}
+
+#[test]
+fn the_change_file_flow() {
+    // A reader's key proposes a change; the owner applies it (spec 7.9). The owner makes a shared file whose one
+    // editable column a granted key may change, that key writes a change file, and the owner applies it.
+    let dir = scratch("changes");
+    let (owner, _, code) = jazmin(&["keygen"]);
+    assert_eq!(code, 0);
+    let owner = owner.trim().to_owned();
+    let (access, _, code) = jazmin_env(&["keygen", "--access", "--owner-key-env", "OWNER"], &[("OWNER", &owner)]);
+    assert_eq!(code, 0);
+    let access = access.trim().to_owned();
+
+    // A shared file: id identifies a row, note may be changed, and the access key is granted it all.
+    let spec = dir.join("spec.json");
+    std::fs::write(
+        &spec,
+        r#"{"columns":[{"name":"id","type":"int","nullable":false},{"name":"note","type":"string"}],
+            "rows":[{"id":"1","note":"old"},{"id":"2","note":"keep"}],
+            "edit":{"key":["id"],"columns":["note"]},
+            "access":{"grants":[{"key":{"env":"ACCESS"}}]}}"#,
+    )
+    .unwrap();
+    let jzm = dir.join("doc.jzm");
+    let (jzm, spec) = (jzm.to_str().unwrap(), spec.to_str().unwrap());
+    let env = [("OWNER", owner.as_str()), ("ACCESS", access.as_str())];
+    assert_eq!(jazmin_env(&["create", jzm, "--spec", spec, "--key-env", "OWNER"], &env).2, 0);
+
+    // The granted key proposes a change to row 1's note.
+    let changes = dir.join("changes.json");
+    std::fs::write(&changes, r#"{"update":[{"id":"1","note":"new"}]}"#).unwrap();
+    let change = dir.join("change.jzc");
+    let (out, err, code) = jazmin_env(
+        &[
+            "write-changes",
+            jzm,
+            "--changes",
+            changes.to_str().unwrap(),
+            "--out",
+            change.to_str().unwrap(),
+            "--key-env",
+            "ACCESS",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"change\""), "{out}");
+
+    // The owner applies it: one row updated, and the note is now 'new'.
+    let (out, err, code) = jazmin_env(&["apply-changes", jzm, "--change", change.to_str().unwrap(), "--key-env", "OWNER"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"updated\":1"), "{out}");
+
+    let (rows, _, code) = jazmin_env(&["query", jzm, "--key-env", "OWNER"], &env);
+    assert_eq!(code, 0);
+    assert!(rows.contains("\"new\"") && !rows.contains("\"old\""), "{rows}");
+}
+
+#[test]
+fn write_changes_needs_an_out_file() {
+    let dir = scratch("wc-no-out");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "id,note\n1,x\n").unwrap();
+    let jzm = dir.join("w.jzm");
+    let changes = dir.join("ch.json");
+    std::fs::write(&changes, r#"{"update":[]}"#).unwrap();
+    let (jzm, csv) = (jzm.to_str().unwrap(), csv.to_str().unwrap());
+    assert_eq!(jazmin(&["create", jzm, "--from", csv]).2, 0);
+    let (_, _, code) = jazmin(&["write-changes", jzm, "--changes", changes.to_str().unwrap()]);
+    assert_eq!(code, 64);
+}
+
+#[test]
+fn apply_changes_needs_a_change_file() {
+    let (_, _, code) = jazmin(&["apply-changes", PLAIN]);
+    assert_eq!(code, 64);
+}

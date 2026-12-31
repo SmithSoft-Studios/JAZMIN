@@ -3,8 +3,8 @@
 //! C bindings agree.
 
 use jazmin::{
-    append, compact, describe, generate_access_key, generate_key, value_text, verify_publisher, write_csv, Append, Codec, Json, OpenOptions, PublisherOptions,
-    Query, Reader, Rows, Update, Value,
+    append, apply_changes, compact, describe, generate_access_key, generate_key, update, value_text, verify_publisher, write_changes, write_csv, Append,
+    ApplyOptions, Codec, Json, OpenOptions, PublisherOptions, Query, Reader, Rows, Update,
 };
 
 use crate::args::{self, Parsed};
@@ -269,39 +269,134 @@ pub fn append_rows(args: &[String]) -> Result<(), Fail> {
         ..OpenOptions::default()
     };
     let columns = Reader::open_path_with(path, &open)?.table(p.opt("table"))?.columns().to_vec();
-    let insert: Vec<Vec<Value>> = match (p.opt("spec"), p.opt("from")) {
+    // From a spec: the full append surface (insert/upsert, delete, grants, stored files). From a data file: rows only.
+    let mut changes = match (p.opt("spec"), p.opt("from")) {
         (Some(_), Some(_)) => return Err(Fail::Usage("give --spec or --from, not both".to_owned())),
-        (Some(spec), None) => {
-            let spec = read_json(spec)?;
-            let rows = spec
-                .get("insert")
-                .or_else(|| spec.get("rows"))
-                .ok_or_else(|| Fail::Usage("an append spec has 'insert' (or 'rows')".to_owned()))?;
-            write::rows_from_spec(rows, &columns)?
-        }
+        (Some(spec), None) => write::append_of(&read_json(spec)?, &columns)?,
         (None, Some(from)) => {
             let format = from_format(&p, from)?;
-            let mut rows = Vec::new();
+            let mut insert = Vec::new();
             write::stream_rows(from, format, &columns, &import_options(&p)?, |row| {
-                rows.push(row);
+                insert.push(row);
                 Ok(())
             })?;
-            rows
+            Append { insert, ..Append::default() }
         }
         (None, None) => return Err(Fail::Usage("append needs --from <data> or --spec <spec.json>".to_owned())),
     };
-    let n = insert.len() as u64;
-    let changes = Append {
-        table: p.opt("table").map(str::to_owned),
-        insert,
-        key,
-        password,
-        ..Append::default()
-    };
+    let n = (changes.insert.len() + changes.upsert.len()) as u64;
+    changes.table = p.opt("table").map(str::to_owned);
+    changes.key = key;
+    changes.password = password;
     append(path, &changes)?;
     print(&Json::Object(vec![
         ("file".to_owned(), Json::String(path.to_owned())),
         ("inserted".to_owned(), Json::Number(n.to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn update_file(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["spec", "table", "delete", "metadata"])?;
+    let path = file(&p)?;
+    let (key, password) = key_password(&p)?;
+    // The table's columns as the file has them now: spec rows, masks and filters are matched to these.
+    let open = OpenOptions {
+        key: key.clone(),
+        password: password.clone(),
+        ..OpenOptions::default()
+    };
+    let columns = Reader::open_path_with(path, &open)?.table(p.opt("table"))?.columns().to_vec();
+    // A spec carries the whole change (inserts, deletes, masks, grants, revokes, locks, settings). The convenience
+    // flags --delete and --metadata make the common small change without one.
+    let spec = match p.opt("spec") {
+        Some(spec) => read_json(spec)?,
+        None => {
+            let mut members = Vec::new();
+            if let Some(table) = p.opt("table") {
+                members.push(("table".to_owned(), Json::String(table.to_owned())));
+            }
+            if let Some(delete) = p.opt("delete") {
+                members.push((
+                    "delete".to_owned(),
+                    Json::parse(delete).ok_or_else(|| Fail::Usage("--delete is not valid JSON".to_owned()))?,
+                ));
+            }
+            if let Some(metadata) = p.opt("metadata") {
+                members.push((
+                    "metadata".to_owned(),
+                    Json::parse(metadata).ok_or_else(|| Fail::Usage("--metadata is not valid JSON".to_owned()))?,
+                ));
+            }
+            if members.is_empty() {
+                return Err(Fail::Usage("update needs --spec <spec.json>, or --delete / --metadata".to_owned()));
+            }
+            Json::Object(members)
+        }
+    };
+    let mut changes = write::update_of(&spec, &columns)?;
+    changes.key = key;
+    changes.password = password;
+    let done = update(path, &changes)?;
+    // One Updated per table; report the totals across them.
+    let total = |pick: fn(&jazmin::Updated) -> u64| done.iter().map(|(_, u)| pick(u)).sum::<u64>();
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("rows".to_owned(), Json::Number(total(|u| u.row_count).to_string())),
+        ("inserted".to_owned(), Json::Number(total(|u| u.inserted).to_string())),
+        ("updated".to_owned(), Json::Number(total(|u| u.updated).to_string())),
+        ("deleted".to_owned(), Json::Number(total(|u| u.deleted).to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn write_changes_file(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["changes", "spec", "out", "table"])?;
+    // The change file to write, and the proposed changes: both checked before any work, so a missing one is a plain
+    // usage error.
+    let out = p
+        .opt("out")
+        .ok_or_else(|| Fail::Usage("write-changes needs --out <change.jzc> for the change file".to_owned()))?;
+    let spec = p
+        .opt("changes")
+        .or_else(|| p.opt("spec"))
+        .ok_or_else(|| Fail::Usage("write-changes needs --changes <changes.json> (update/add/delete rows)".to_owned()))?;
+    // A reader's own key opens the file; the proposed changes are converted to its columns.
+    let reader = open(&p)?;
+    let columns = reader.table(p.opt("table"))?.columns().to_vec();
+    let changes = write::changes_of(&read_json(spec)?, &columns)?;
+    let bytes = write_changes(&reader, &changes, None, None)?;
+    std::fs::write(out, &bytes)?;
+    print(&Json::Object(vec![
+        ("change".to_owned(), Json::String(out.to_owned())),
+        ("bytes".to_owned(), Json::Number(bytes.len().to_string())),
+    ]));
+    Ok(())
+}
+
+pub fn apply_changes_file(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &["overwrite", "dry-run"], &["change"])?;
+    let path = file(&p)?;
+    let (key, password) = key_password(&p)?;
+    let change = p
+        .opt("change")
+        .ok_or_else(|| Fail::Usage("apply-changes needs --change <change.jzc>".to_owned()))?;
+    let bytes = std::fs::read(change)?;
+    let options = ApplyOptions {
+        key,
+        password,
+        overwrite: p.flag("overwrite"),
+        dry_run: p.flag("dry-run"),
+        ..ApplyOptions::default()
+    };
+    let done = apply_changes(path, &bytes, &options)?;
+    print(&Json::Object(vec![
+        ("file".to_owned(), Json::String(path.to_owned())),
+        ("updated".to_owned(), Json::Number(done.updated.to_string())),
+        ("added".to_owned(), Json::Number(done.added.to_string())),
+        ("deleted".to_owned(), Json::Number(done.deleted.to_string())),
+        ("conflicts".to_owned(), Json::Number(done.conflicts.len().to_string())),
+        ("refused".to_owned(), Json::Number(done.refused.len().to_string())),
     ]));
     Ok(())
 }

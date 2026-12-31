@@ -384,13 +384,13 @@ jobs:
           python -m pip install pyarrow
           python jazmin-c/tests/conformance.py target/release/libjazmin_c.so write
           test "$(ls "$JAZMIN_WRITTEN/c" | wc -l)" -ge 18
-      # The command-line tool writes the write level into its own folder (over the Rust core): the two libraries below
-      # read it too. The tool writes the write level only for now; the sequences level follows with its write surface.
-      - name: The command-line tool writes the write level
+      # The command-line tool writes the write level and the sequences level (each case step by step) into its own
+      # folder, over the Rust core: the two libraries below read every file it wrote at both levels.
+      - name: The command-line tool writes the write and sequences levels
         working-directory: rust
         run: |
           cargo test --locked -p jazmin-cli --test conformance
-          test "$(ls "$JAZMIN_WRITTEN/cli" | wc -l)" -ge 18
+          test "$(ls "$JAZMIN_WRITTEN/cli" | wc -l)" -ge 100
       # The Java library writes the write level and the sequences level, each case step by step, into its own folder.
       - uses: actions/setup-java@v4
         with:
