@@ -30,6 +30,11 @@ let package = Package(
         // committed, so it never drifts from rust/jazmin-c/include/jazmin.h.
         .systemLibrary(name: "CJazmin", path: "Sources/CJazmin"),
         .target(name: "Jazmin", dependencies: ["CJazmin"]),
-        .testTarget(name: "JazminTests", dependencies: ["Jazmin"]),
+        // A test-only C shim over jazmin_test_verify_publisher (the test-roots-only entry for `verify-publisher`). It
+        // is not in the public header, so this shim declares it and presents a primitive-only boundary to Swift; the
+        // real jazmin.h is copied in beside jztest.c at build time, like Sources/CJazmin/jazmin.h. The conformance job
+        // builds the C library with --features test-roots so the symbol is there to link.
+        .target(name: "CJazminTestRoots", path: "Sources/CJazminTestRoots"),
+        .testTarget(name: "JazminTests", dependencies: ["Jazmin", "CJazminTestRoots"]),
     ]
 )

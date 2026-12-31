@@ -8741,9 +8741,12 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
 - **Close a reader when you are done.** `close()` is safe to call more than once, and `deinit` frees a reader that is
   dropped without it.
 
-- **Proved against the shared conformance suite.** The package reads exactly what the other libraries read: the
-  suite's `plain`, `query`, `encrypted`, `shared`, `merged` and `files` levels all pass in full through it. The suite
-  compares decoded cell values, so the tests decode the Arrow IPC with a small reader kept to the test target only
-  (the package itself depends on no Arrow library — see [swift/README.md](../swift/README.md)).
+- **Proved against the shared conformance suite.** The package reads exactly what the other libraries read: **every
+  reading level the suite has — `plain`, `query`, `encrypted`, `shared`, `merged`, `files` and `signed` — passes in
+  full** through it. The suite compares decoded cell values, so the tests decode the Arrow IPC with a small reader
+  kept to the test target only (the package itself depends on no Arrow library — see
+  [swift/README.md](../swift/README.md)). The `signed` level's publisher checks run on the C library's test-roots
+  entry through a test-only C shim; a public built-in-roots `verifyPublisher` on the binding, as the other libraries
+  expose, is a tracked follow-up.
 
-Publisher verification (the `signed` level) comes next, then writing.
+Writing comes next.

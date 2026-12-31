@@ -104,6 +104,14 @@ numbers: their releases are under "Python package" and "Java library" headings.
   list each key sees, a file whole and in part, the package settings and a file's actions, the saved shapes, and a
   shape run to JSON and to XML with its links to other tables). Only the `signed` level (publisher signatures) is left
   to read. **No format or crypto change.**
+- **Swift: publisher signatures and the `signed` conformance level (`#571`, step 2e, work in progress).** The binding
+  now passes the suite's **`signed`** level in full (83 checks: a file's publisher, its facts, cosigners, status and
+  revocation answers, across certified, untrusted, expired, revoked and tampered cases). Verification runs on the C
+  library's test-roots entry (`jazmin_test_verify_publisher`) — not in the public header, present only in a
+  `--features test-roots` build — through a small test-only C shim (`CJazminTestRoots`); the conformance job now
+  builds the C library with that feature. With this, the Swift package reads **every level the suite has** — `plain`,
+  `query`, `encrypted`, `shared`, `merged`, `files` and `signed` — all in full. Writing is next. **No format or
+  crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /
