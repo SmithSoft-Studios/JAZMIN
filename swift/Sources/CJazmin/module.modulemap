@@ -1,0 +1,5 @@
+module CJazmin {
+    header "jazmin.h"
+    link "jazmin_c"
+    export *
+}
