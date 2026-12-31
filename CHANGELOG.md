@@ -132,9 +132,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   `Mask`. **Change files and one-writer concurrency** complete the surface: `JazminReader.writeChanges(_:)` makes a
   change file with the reader's key (spec 7.9) and `JazminWriter.applyChanges(path:change:…)` applies it for the owner
   (with a `dryRun`), reporting what was updated, added, deleted, held back as conflicts, or refused; a column may be
-  masked from the start (`JazminColumn.mask`). With these the binding passes the suite's **`sequences`** level in full
-  (663 checks: appends, updates, change files, conflicts and refusals, one writer at a time) and every other level,
-  with **0 deferred** across the whole suite. **No format or crypto change.**
+  masked from the start (`JazminColumn.mask`). **CSV** both ways finishes the surface: `Jazmin.csvColumns(_:…)` works
+  out a CSV document's columns and `JazminWriter.csv(_:…)` adds its rows (fed whole or in pieces), alongside the
+  reader's existing `exportCSV`. With these the binding passes the suite's **`sequences`** level in full (663 checks)
+  and the **CSV vectors** (279 reads, 29 writes), and every level, with **0 deferred** across the whole suite — the
+  Swift **implementation is now feature-complete**; the files it writes read back by the JavaScript and .NET libraries
+  in CI, and packaging (an XCFramework in its own repository), remain. **No format or crypto change.**
 - **Go: a reading binding (`go.smithsoft.co.za/jazmin`), step 1, work in progress.** A pure-Go module that reads
   `.jzm` files by calling the Rust core's C interface through [purego](https://github.com/ebitengine/purego) (no cgo),
   so Go reads exactly what JS, .NET, Python, C and Java read. This first step is the reading surface: `Open` /

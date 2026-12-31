@@ -1037,6 +1037,158 @@ final class ConformanceTests: XCTestCase {
         return options
     }
 
+    // MARK: - CSV vectors (spec 10.2): CSV text into a file, and files out as CSV
+
+    func testCSVVectors() throws { try runCSVVectors() }
+
+    private func runCSVVectors() throws {
+        let vectors = try JSONValue.parse(readText(specRoot() + "/conformance/csv.json"))
+        var failures: [String] = []
+        let tempRoot = NSTemporaryDirectory() + "jazmin-swift-csv-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: tempRoot) }
+
+        // Reading CSV text (and raw bytes) into a file.
+        let reads = (vectors.member("reads")?.array ?? []) + (vectors.member("bytes")?.array ?? [])
+        for (n, entry) in reads.enumerated() {
+            let name = entry.member("name")?.string ?? "?"
+            // A delimiter that is not one character is unrepresentable in the typed API (Character); the suite's own
+            // "delimiter is one character" refusals are prevented at compile time here, so there is nothing to run.
+            if let d = entry.member("delimiter")?.string, d.count != 1 { continue }
+            let isError = entry.member("error") != nil
+            for cut in Set([1 << 20, [1, 2, 3, 7][n % 4]]) {
+                let path = tempRoot + "/read-\(n)-\(cut).jzm"
+                let answer = csvReadAnswer(entry, path: path, cut: cut)
+                let gotError = answer.member("error") != nil
+                if isError {
+                    if !gotError { failures.append("csv read '\(name)' (\(cut)B): expected a refusal, got \(answer.serialized())") }
+                    if FileManager.default.fileExists(atPath: path) {
+                        failures.append("csv read '\(name)': a file is left of text that was refused")
+                    }
+                } else if gotError {
+                    failures.append("csv read '\(name)' (\(cut)B): \(answer.serialized())")
+                } else {
+                    let want = JSONValue.object([
+                        ("columns", entry.member("columns") ?? .array([])),
+                        ("rows", entry.member("rows") ?? .null),
+                        ("written", entry.member("written") ?? .null),
+                    ])
+                    if !same(want, answer) {
+                        failures.append("csv read '\(name)' (\(cut)B): got \(answer.serialized()), expected \(want.serialized())")
+                    }
+                }
+            }
+        }
+
+        // Writing a file out as CSV.
+        for entry in vectors.member("writes")?.array ?? [] {
+            var options = CSVOptions()
+            var representable = true
+            if let d = entry.member("delimiter")?.string {
+                if d.count == 1 { options.delimiter = Character(d) } else { representable = false }
+            }
+            if let nl = entry.member("newline")?.string {
+                if let newline = CSVOptions.Newline(rawValue: nl) { options.newline = newline } else { representable = false }
+            }
+            if !representable { continue } // a bad delimiter/newline cannot be expressed through the typed API
+            let fixture = specRoot() + "/fixtures/" + (entry.member("fixture")?.string ?? "")
+            let table = entry.member("table")?.string
+            let answer: JSONValue
+            do {
+                let reader = try JazminReader(path: fixture, options: OpenOptions(accessState: .none))
+                defer { reader.close() }
+                let stream = try reader.exportCSV(table: table, query: query(entry), options: options)
+                defer { stream.close() }
+                answer = .string(String(decoding: try stream.readAll(), as: UTF8.self))
+            } catch let error as JazminError {
+                answer = .object([("error", .string(kindName(error)))])
+            }
+            if entry.member("error") != nil {
+                if answer.member("error") == nil {
+                    failures.append("csv write \(entry.serialized()): expected a refusal, got CSV")
+                }
+            } else if answer.string != entry.member("csv")?.string {
+                failures.append("csv write \(entry.member("fixture")?.string ?? "?"): CSV did not match")
+            }
+        }
+
+        print("Swift CSV vectors: \(reads.count) reads, \(vectors.member("writes")?.array?.count ?? 0) writes, \(failures.count) failed")
+        XCTAssertTrue(failures.isEmpty, "csv vectors:\n" + failures.joined(separator: "\n"))
+    }
+
+    /// Reads one CSV `reads`/`bytes` entry into a file (its columns given or inferred), feeding the bytes `cut` at a
+    /// time, and gives `{columns, rows, written}` read back, or `{error}`.
+    private func csvReadAnswer(_ entry: JSONValue, path: String, cut: Int) -> JSONValue {
+        let data: [UInt8]
+        if let hex = entry.member("hex")?.string {
+            data = hexBytes(hex)
+        } else {
+            data = [UInt8]((entry.member("csv")?.string ?? "").utf8)
+        }
+        let delimiter: Character? = (entry.member("delimiter")?.string).flatMap { $0.count == 1 ? Character($0) : nil }
+        do {
+            let columns: [JazminColumn]
+            if (entry.member("name")?.string ?? "").hasPrefix("columns given") {
+                columns = (entry.member("columns")?.array ?? []).map {
+                    JazminColumn(name: $0.member("name")?.string ?? "",
+                                 type: JazminColumn.Kind(rawValue: $0.member("type")?.string ?? "string") ?? .string)
+                }
+            } else {
+                var infer: Bool?
+                if case .bool(let b)? = entry.member("inferTypes") { infer = b }
+                columns = try Jazmin.csvColumns(data, delimiter: delimiter, inferTypes: infer)
+            }
+            let writer = try JazminWriter.create(path: path, options: CreateOptions(columns: columns))
+            let written: [Written]
+            do {
+                var start = 0
+                while start < data.count {
+                    try writer.csv(Array(data[start..<min(start + cut, data.count)]), delimiter: delimiter, more: true)
+                    start += cut
+                }
+                try writer.csv([], delimiter: delimiter, more: false) // end of input
+                written = try writer.finish()
+            } catch {
+                writer.close() // give up the unfinished write; nothing is left at the path
+                throw error
+            }
+            let reader = try JazminReader(path: path)
+            defer { reader.close() }
+            let exported = String(decoding: try reader.exportCSV().readAll(), as: UTF8.self)
+            return .object([
+                ("columns", try tableColumns(reader)),
+                ("rows", .int(Int64(written.first?.rowCount ?? 0))),
+                ("written", .string(exported)),
+            ])
+        } catch let error as JazminError {
+            return .object([("error", .string(kindName(error)))])
+        } catch {
+            return .object([("error", .string("\(error)"))])
+        }
+    }
+
+    private func tableColumns(_ reader: JazminReader) throws -> JSONValue {
+        let file = try JSONValue.parse(reader.describe(.file))
+        let columns = file.member("tables")?.array?.first?.member("columns")?.array ?? []
+        return .array(columns.map { column in
+            .object([
+                ("name", column.member("name") ?? .null),
+                ("type", column.member("type") ?? .null),
+                ("nullable", column.member("nullable") ?? .null),
+            ])
+        })
+    }
+
+    private func hexBytes(_ hex: String) -> [UInt8] {
+        var out: [UInt8] = []
+        var index = hex.startIndex
+        while index < hex.endIndex, let next = hex.index(index, offsetBy: 2, limitedBy: hex.endIndex) {
+            if let byte = UInt8(hex[index..<next], radix: 16) { out.append(byte) }
+            index = next
+        }
+        return out
+    }
+
     // MARK: - Publisher signatures (spec 4.4)
 
     private func verifyPublisher(_ doIt: JSONValue, open: JSONValue, path: String) throws -> JSONValue {
