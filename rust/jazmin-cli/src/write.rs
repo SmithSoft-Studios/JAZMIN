@@ -216,7 +216,10 @@ pub fn create_spec(path: &str, spec: &Json, options: &CreateOptions) -> Result<u
     let package = spec.get("edit").map(package_of);
     let mut write = WriteOptions {
         kdf_iterations: match spec.get("kdfIterations").and_then(Json::as_f64) {
-            Some(n) => n as u32,
+            // Refuse a value that is not a whole number inside the 32-bit range, rather than let `as u32` wrap it
+            // (which could quietly weaken a password-derived key by folding a high count into the accepted range).
+            Some(n) if n.is_finite() && n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) => n as u32,
+            Some(_) => return Err(Fail::Usage(format!("kdfIterations is a whole number from 0 to {}", u32::MAX))),
             None => WriteOptions::default().kdf_iterations,
         },
         chunk_rows: match spec.get("chunkRows").and_then(Json::as_f64) {
