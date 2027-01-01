@@ -345,6 +345,28 @@ public sealed class RefreshTests : IDisposable
     }
 
     [Fact]
+    public void Cache_KeepsAnAsOfReaderSeparateFromTheNewestVersion()
+    {
+        var path = Write("cache-asof.jzm", 3); // version 0: three rows
+        JazminFile.Append(path, new JazminAppend { Insert = Rows(3, 3) }); // version 1: six rows
+        using var cache = new JazminReaderCache(10);
+        JazminReader newest;
+        using (var lease = cache.Open(path))
+        {
+            newest = lease.Reader;
+            Assert.Equal(Range(0, 6), Ids(newest));
+        }
+        Assert.Equal(1, cache.Count);
+        // Opening as of version 0 must not be handed the cached newest reader: it is its own entry, at three rows.
+        using (var old = cache.Open(path, new JazminReadOptions { AsOf = 0 }))
+        {
+            Assert.NotSame(newest, old.Reader);
+            Assert.Equal(Range(0, 3), Ids(old.Reader));
+        }
+        Assert.Equal(2, cache.Count);
+    }
+
+    [Fact]
     public void Cache_ReplacesAnIdleReaderWhoseFileChanged_AndClosesTheOldOne()
     {
         var path = Write("cache-change.jzm", 2);

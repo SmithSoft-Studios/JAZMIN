@@ -3,6 +3,7 @@ package jazmin
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"runtime"
 	"strings"
 )
@@ -39,6 +40,15 @@ func (o *options) openJSON() (string, error) {
 		dec.UseNumber()
 		if err := dec.Decode(&m); err != nil {
 			return "", &Error{Code: statusValidation, Message: "jazmin: WithOpenOptions is not valid JSON: " + err.Error()}
+		}
+		// Decode leaves the map nil for a JSON null, which would panic on the assignment below; reject it and any
+		// non-object, and reject trailing data, so WithAsOf + WithOpenOptions is validated as the C options_json is.
+		if m == nil {
+			return "", &Error{Code: statusValidation, Message: "jazmin: WithOpenOptions must be a JSON object"}
+		}
+		var rest json.RawMessage
+		if err := dec.Decode(&rest); !errors.Is(err, io.EOF) {
+			return "", &Error{Code: statusValidation, Message: "jazmin: WithOpenOptions must be a single JSON object"}
 		}
 	}
 	m["asOf"] = *o.asOf

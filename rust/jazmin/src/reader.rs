@@ -59,7 +59,9 @@ fn valid_trailer(t: &[u8], at: u64) -> Option<Trailer> {
     let (header, key_slots, signature) = (section(0), section(12), section(24));
     let end = |r: &SectionRef| r.offset.checked_add(u64::from(r.length));
     let inside = |r: &SectionRef| r.offset >= PREAMBLE_SIZE && end(r).is_some_and(|e| e <= at);
-    if !inside(&header) || (key_slots.length != 0 && !inside(&key_slots)) || (signature.length != 0 && !inside(&signature)) {
+    // A real header is never empty (it holds the catalog); a zero-length header section marks a degenerate 44-byte
+    // "trailer" that would otherwise validate and let a crafted file stand in for a version chain (spec 11.2/11.3).
+    if header.length == 0 || !inside(&header) || (key_slots.length != 0 && !inside(&key_slots)) || (signature.length != 0 && !inside(&signature)) {
         return None;
     }
     let last = if signature.length != 0 {
@@ -122,7 +124,12 @@ fn find_header_ref(source: &dyn Source, size: u64, flags: u16, floor: u64) -> Re
 /// The valid trailer at `at` (spec 4.2), when the 44 bytes there are one for a version ending at `at + 44`. Used to
 /// follow a header's `previous` to the prior version (spec 11.3).
 fn trailer_at(source: &dyn Source, at: u64, size: u64) -> Result<Option<Trailer>> {
-    if at < PREAMBLE_SIZE || at + TRAILER_SIZE > size {
+    // `at` comes from a header's `previous` (untrusted): a crafted value near u64::MAX must not overflow the bounds
+    // check (a panic in overflow-checked builds, a wrap past the guard otherwise).
+    let Some(end) = at.checked_add(TRAILER_SIZE) else {
+        return Ok(None);
+    };
+    if at < PREAMBLE_SIZE || end > size {
         return Ok(None);
     }
     let mut buf = vec![0u8; TRAILER_SIZE as usize];
@@ -893,6 +900,11 @@ impl Reader {
     /// change, and a file that is gone counts as changed. Only a reader opened from a path answers; a reader opened
     /// from bytes is [`Error::Validation`].
     pub fn changed(&self) -> Result<bool> {
+        // A reader opened as of an earlier version (spec 11.3) is a fixed snapshot: that version's bytes do not change
+        // in an append-only file, so it never reports changed, and refresh() hands the same reader back.
+        if self.inner.open_options.as_of.is_some() {
+            return Ok(false);
+        }
         let path = self.require_path("changed()")?;
         match open_waiting(path) {
             Some(file) => self.changed_in(&FileSource::new(file)?),
@@ -3790,6 +3802,35 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `previous` pointer near u64::MAX (a crafted or damaged header) is rejected as "no trailer", rather than
+    /// overflowing the bounds check in `trailer_at` — a panic in overflow-checked builds, a wrap past the guard
+    /// otherwise.
+    #[test]
+    fn trailer_at_rejects_an_out_of_range_previous_without_overflowing() {
+        let data = vec![0u8; 100];
+        assert!(trailer_at(&data, u64::MAX, data.len() as u64).unwrap().is_none());
+        assert!(trailer_at(&data, u64::MAX - 10, data.len() as u64).unwrap().is_none());
+    }
+
+    /// A trailer whose header section has length 0 is degenerate (a real header holds the catalog): it is rejected,
+    /// so a crafted file of back-to-back 44-byte trailers cannot masquerade as a long version chain (spec 11.2/11.3).
+    #[test]
+    fn valid_trailer_rejects_a_zero_length_header() {
+        let make = |header_len: u32| {
+            let mut t = [0u8; TRAILER_SIZE as usize];
+            t[0..8].copy_from_slice(&PREAMBLE_SIZE.to_le_bytes()); // header.offset
+            t[8..12].copy_from_slice(&header_len.to_le_bytes()); // header.length
+            t[40..44].copy_from_slice(MAGIC);
+            let crc = crc32(&t[..36]);
+            t[36..40].copy_from_slice(&crc.to_le_bytes());
+            t
+        };
+        // A header of length 4 ending at `at` is a structurally valid trailer (positive control for the byte layout).
+        assert!(valid_trailer(&make(4), PREAMBLE_SIZE + 4).is_some());
+        // The same trailer with a zero-length header is rejected.
+        assert!(valid_trailer(&make(0), PREAMBLE_SIZE).is_none());
+    }
 
     /// An update writes each file directory again as it was: the same groups with the same files, actions, pages and
     /// shapes, the same bytes stored once, and the settings under the name the grants' limits ask for.

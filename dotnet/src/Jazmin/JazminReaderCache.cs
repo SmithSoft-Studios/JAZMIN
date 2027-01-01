@@ -193,9 +193,9 @@ public sealed class JazminReaderCache : IDisposable
     /// <summary>The entry's id: the path and an HMAC of what the reader is opened with.</summary>
     private string Id(string where, JazminReadOptions options)
     {
-        var what = JsonSerializer.Serialize(new[]
+        var what = JsonSerializer.Serialize(new object?[]
         {
-            options.Key?.Export(), options.AccessKey?.Export(), options.Password, options.UnlockToken, options.Table, options.Priority.ToString(),
+            options.Key?.Export(), options.AccessKey?.Export(), options.Password, options.UnlockToken, options.Table, options.Priority.ToString(), options.AsOf,
         });
         return $"{where}\n{Convert.ToBase64String(HMACSHA256.HashData(_secret, Encoding.UTF8.GetBytes(what)))}";
     }

@@ -200,6 +200,24 @@ test('the cache keeps readers open: the same reader is leased again while the fi
   closed(reader);
 });
 
+test('the cache keeps an as-of reader separate from the newest-version reader', () => {
+  const file = tmp('cache-asof.jzm');
+  write(file, rows(0, 3), { columns }); // version 0: three rows
+  append(file, { insert: rows(3, 3) }); // version 1: six rows
+  const cache = new JazminReaderCache({ max: 10 });
+  const newest = cache.open(file);
+  assert.deepEqual(ids(newest.reader), [0, 1, 2, 3, 4, 5]);
+  newest.release();
+  assert.equal(cache.size, 1);
+  // Opening as of version 0 must not be handed the cached newest reader: it is its own entry, at three rows.
+  const old = cache.open(file, { asOf: 0 });
+  assert.notEqual(old.reader, newest.reader);
+  assert.deepEqual(ids(old.reader), [0, 1, 2], 'version 0, not the cached newest');
+  old.release();
+  assert.equal(cache.size, 2);
+  cache.close();
+});
+
 test('the cache replaces an idle reader whose file changed, and closes the old one', () => {
   const file = tmp('cache-change.jzm');
   write(file, rows(0, 2), { columns });

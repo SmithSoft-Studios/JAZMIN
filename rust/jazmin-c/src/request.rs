@@ -76,8 +76,12 @@ pub fn open_options(key: Option<&str>, password: Option<&str>, unlock_token: Opt
             ("asOf", Json::Number(text)) => {
                 out.as_of = Some(text.parse().map_err(|_| wrong(NAME, "asOf", "a version number: a whole number from 0"))?);
             }
-            (_, Json::Bool(false)) => out.access_state = AccessState::Off,
-            (_, Json::String(folder)) if !folder.is_empty() => out.access_state = AccessState::Directory(PathBuf::from(folder)),
+            // A non-number asOf must be an error, not fall through to the accessState arms below (which match on the
+            // value alone): "2" would silently set the access-state folder and open the newest version, false would
+            // turn the record off.
+            ("asOf", _) => return Err(wrong(NAME, "asOf", "a version number: a whole number from 0")),
+            ("accessState", Json::Bool(false)) => out.access_state = AccessState::Off,
+            ("accessState", Json::String(folder)) if !folder.is_empty() => out.access_state = AccessState::Directory(PathBuf::from(folder)),
             _ => return Err(wrong(NAME, "accessState", "a folder, or false to keep no record")),
         }
     }
