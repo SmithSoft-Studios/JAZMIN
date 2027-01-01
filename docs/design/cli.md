@@ -1,8 +1,10 @@
 # Design: a full-functionality command-line tool (#670)
 
-Status: **proposed** — for the owner's review before building. This is **not a format or crypto change**: the tool
-drives operations the format already supports, through the Rust core. No change to `docs/rfc/`, the format or the
-cryptography.
+Status: **accepted and built.** The owner approved this design (2026-12-31); the Rust `jazmin` CLI shipped in #686
+and gained the `versions` command and `--as-of` with first-class file versions (#305 item 3, spec §11.3). This note
+records the design **as built** — the authoritative surface is `jazmin help` and `rust/jazmin-cli/`; §4 and §8 below
+are reconciled with what shipped. This is **not a format or crypto change**: the tool drives operations the format
+already supports, through the Rust core. No change to `docs/rfc/`, the format or the cryptography.
 
 ## 1. Goal
 
@@ -51,40 +53,55 @@ whole surface, rather than a CLI per language.
 Grouped; each maps to core operations the libraries already expose. `<file>` is a `.jzm` path. Credentials come from
 the options in §5. Every command takes `--json`.
 
-### 4.1 Reading and inspecting (port of the JS CLI, same output)
+### 4.1 Reading and inspecting
 
-- `inspect <file> [--table T]` — what the file holds (format, encryption, tables, columns, rows, chunks, indexes).
-- `schema <file> [--as cs|ts] [--table T]` — a row's JSON Schema, or C#/TypeScript source (J-8 codegen).
-- `query <file> [--filter J] [--select a,b] [--offset N] [--limit N] [--reverse] [--format jsonl|json|csv]`
-  and `query <file> --shape NAME | --shape-file F [--format json|xml]`.
-- `count <file> [--filter J] [--table T]`, `get <file> --row N [--table T]`.
-- `explain <file> [--filter J] [--analyze]`, `advise <file> --column C …`.
-- `describe <file> [files|locks|access|masked|shapes]`.
-- `verify <file>…` (publisher signatures), `check <file>` (every section intact, with the key).
+- `inspect <file> [--what file|files|locks|masked|access|package|shapes]` — what the file holds, as JSON (default
+  `file`: format, encryption, tables, columns, rows, chunks, indexes). The other `--what` views replace the separate
+  `describe` command the first draft proposed.
+- `schema <file> [--table T]` — a row of the table as a JSON Schema (draft 2020-12). (The C#/TypeScript codegen of
+  the JS CLI is not in the first release; `schema --as cs|ts` is a follow-up.)
+- `query <file> [--filter J] [--select a,b] [--offset N] [--limit N] [--reverse] [--format jsonl|json|csv] [--delimiter S] [--table T]`
+  and `query <file> (--shape NAME | --shape-file F) [--format json|xml] [--root R] [--filter J] [--pretty] [--table T]`.
+- `count <file> [--filter J] [--table T]`, `get <file> --row N [--table T] [--select a,b]`.
+- `versions <file>` — the file's versions, newest first (spec §11.3), as JSON: each version's number (0 is the full
+  write, k the file after k appends), when it was written, its note, and each table's live row count.
+- `verify <file>` (who published it, and that it is unchanged), `check <file> [--quick]` (every section intact, with the key).
+
+A read command (`inspect`, `schema`, `query`, `get`, `count`, `versions`) may take `--as-of N` to open the file as it
+was at version N (spec §11.3): 0 is the full write, k the file after k appends; a version past the newest is a
+validation error. (`explain`/`analyze` and `advise` from the JS CLI are not in the first release — a follow-up.)
 
 ### 4.2 Writing and converting
 
-- `create <file> --columns F | --from <in>` — a new file from a columns spec, or imported from JSON / JSON Lines /
-  CSV / XML (`--from data.csv`), with `--sorted-by`, `--chunk-rows`, `--codec`, encryption (§5), `--access`/`--locks`
-  from a spec file for shared files.
-- `append <file> --from <in> [--table T]` — add rows (and `--add-file`, `--remove-file`), `--grant` more access keys.
-- `update <file> …` — delete a filter's rows, set/clear masks, grant/revoke access keys, change locks and the
-  document's settings.
+- `create <file> (--from DATA | --spec SPEC.json)` — a new file imported from JSON / JSON Lines / CSV / XML
+  (`--from data.csv`, with `--format`, `--detect-dates`, `--no-infer-types`), or from a write spec
+  (`--spec`: columns/rows/tables/metadata/files), with `--sorted-by`, `--chunk-rows`, `--codec`, `--delimiter` and
+  encryption (§5, `--kdf-iterations N`). The grants and locks a shared file needs live in the spec, where each secret
+  names an env var or file rather than holding the value.
+- `append <file> (--from DATA | --spec SPEC.json) [--table T]` — add rows from a data file, or from a spec (insert,
+  upsert, delete, grants and stored files).
+- `update <file> (--spec SPEC.json | --delete FILTER [--metadata JSON])` — delete a filter's rows, set/clear masks,
+  grant/revoke access keys, add or change locks, and set the document's edit settings. Needs the owner key or password.
 - `compact <file>` — rewrite without superseded data.
-- `convert <in> <out>` — JSON/JSONL/CSV/XML → `.jzm`, or `.jzm` → JSON/CSV/XML (the JS CLI's `convert`).
+- `convert <in> <out>` — between a data file and a JAZMIN file, by the extensions: DATA → `.jzm` (like
+  `create --from`), or `.jzm` → JSON / JSON Lines / CSV.
 
 ### 4.3 Change files (spec 7.9)
 
-- `write-changes <file> --changes J [--out change.jzc]` — a reader's key proposes changes.
+- `write-changes <file> --changes CHANGES.json --out CHANGE.jzc` — a reader's key proposes changes (update/add/delete
+  rows) as a change file, for the owner to apply.
 - `apply-changes <file> --change change.jzc [--overwrite] [--dry-run]` — the owner applies them; `--dry-run` reports
   what would happen and writes nothing.
 
 ### 4.4 Stored files, locks and keys
 
-- `put-file <file> --path P --from DATA`, `get-file <file> --path P [--out O]`, `list-files <file>`.
+- `put-file <file> --path P --from DATA [--media-type T] [--groups g,h] [--lock L]`,
+  `get-file <file> --path P [--out O]`, `list-files <file>`.
 - `unlock`-related: `issue-unlock-token`, `list-unlock-tokens`, `issue-file-unlock-token`, `list-file-unlock-tokens`.
-- `keygen [--access]` (a new key, or an access key from the owner key), `rotate-key <file> --new-key-file …`,
-  `rotate-owner-key <file> …`.
+- `keygen [--access | --unlock-token | --file-unlock-token]` (a new owner key; or, from an owner key, an access key,
+  an unlock token for an online key, or an unlock token for an online lock),
+  `rotate-key <file> (--new-key-* | --new-password-*) [--kdf-iterations N]`,
+  `rotate-owner-key <file> [--new-owner-key-*]` (a new owner key and a fresh access key for each grant).
 
 Transactions/group-commit are a programmatic API (a long-lived handle); they are **out of scope** for the CLI, which
 is one operation per invocation.
@@ -93,10 +110,12 @@ is one operation per invocation.
 
 Every credential is given by one of, checked in this order, and never as a bare value on the command line:
 
-- `--key-file PATH` / `--key-env NAME` / `--key-stdin` (and the same for `--password-*`, `--unlock-token-*`).
-- For the several grants/locks a shared-file `create`/`update` needs, a **spec file** (`--access access.json`,
-  `--locks locks.json`) whose entries name an env var or file for each secret — the real keys stay out of the spec,
-  exactly as the bindings keep them out of the options JSON.
+- `--key-file PATH` / `--key-env NAME` / `--key-stdin`, and the same `-file`/`-env`/`-stdin` trio for `--password-*`,
+  `--unlock-token-*`, `--access-key-*`, `--new-key-*`, `--new-password-*`, `--owner-key-*` and `--new-owner-key-*`.
+  At most one secret may come from stdin.
+- For the several grants/locks a shared-file `create`/`update` needs, the **write spec** (`--spec`) holds them: each
+  grant's key, a lock's password and a revoked key names an env var (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`)
+  that holds it — the real keys stay out of the spec, exactly as the bindings keep them out of the options JSON.
 
 The tool never prints a secret, except `keygen`, whose whole purpose is to emit a new one (to stdout, for the caller
 to capture).
@@ -111,7 +130,7 @@ The process exit code is the C status of the first failure, so a script can bran
 | 1 | FORMAT | 6 | VALIDATION |
 | 2 | KEY | 7 | UNSUPPORTED |
 | 3 | UNLOCK_REQUIRED | 8 | IO |
-| 4 | ACCESS_EXPIRED | 99 | INTERNAL |
+| 4 | ACCESS_EXPIRED | 64 | usage (bad command line) |
 
 With `--json`, a failure also prints `{"error": {"status": <code>, "kind": "...", "message": "..."}}` to stdout; the
 message is the core's own words (the same text the bindings surface). Usage errors (a bad flag) exit `64`
@@ -127,16 +146,20 @@ message is the core's own words (the same text the bindings surface). Usage erro
    each exit code, and the secrets rules (a key on `argv` is refused; from a file/env/stdin it works).
 3. **`--help` and usage** are snapshot-tested so the surface cannot drift silently.
 
-## 8. Open questions for the owner
+## 8. Decisions (resolved, as built)
 
-1. **Binary name and install.** `jazmin` (clashes on `PATH` with the JS CLI if both are installed — rename one, or
-   document that the native tool wins?). `cargo install` and/or Homebrew in the first release, or binaries only?
-2. **Conformance entry.** Add the CLI to `core-writes` as a writer (needs the binary built in that job), or a separate
-   job? (I lean: build it in `core-writes`, since the Rust toolchain is already there.)
-3. **Scope of the first release.** Everything in §4, or read + create/append/update/convert/keygen first and the rest
-   (change files, locks, key rotation, stored files) in a second pass?
-4. **`convert` overlap.** Keep `convert` (JS-CLI parity) as well as `create --from` / `query --format`, or make
-   `convert` an alias?
+1. **Binary name and install.** The binary is `jazmin`. Install is release-time (the owner's): per-platform binaries
+   from CI, with `cargo install` and a Homebrew formula as options — not built in this work. The `PATH` overlap with
+   the JS CLI is left to the release to document; both are named `jazmin` and do the read commands the same way.
+2. **Conformance entry.** The CLI joins the suite as a **writer**, built in the `core-writes` job (the Rust toolchain
+   is already there): it drives the **write** and **sequences** levels through `argv`, and the JavaScript and .NET
+   libraries read every file it writes. The read levels are covered by the core and the bindings, so the CLI is not a
+   reader in the matrix.
+3. **Scope of the first release.** All of §4 shipped — read, write/convert, management, change files, stored files and
+   the key service. The only JS-CLI extras left for a follow-up are the `schema` C#/TypeScript codegen and
+   `explain`/`advise`.
+4. **`convert` overlap.** `convert` is kept (JS-CLI parity) alongside `create --from` and `query --format`, not made
+   an alias — it is the familiar one-shot name for a file-to-file conversion.
 
 ## 9. Not in scope
 
