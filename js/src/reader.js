@@ -830,6 +830,9 @@ export class JazminReader {
     // Open as of an earlier version (spec 11.3): walk the version trailers newest-first by scanning (no header decode,
     // so it works for every key), then use version k's trailer as the file's.
     const { asOf } = this.#readOptions;
+    // The newest version's header, kept when `asOf` opens an earlier one: the expiring-key clock-rollback guard
+    // (spec 7.7) must judge against the newest write time, not the opened version's.
+    let newestHeaderRef = null;
     if (asOf !== undefined && asOf !== null) {
       const read = (position, length) => this.#source.read(position, length);
       const chain = [{ trailer, validEnd: this.#validEnd }];
@@ -839,6 +842,7 @@ export class JazminReader {
       }
       const newest = chain.length - 1;
       if (asOf > newest) throw new JazminValidationError(`No version ${asOf}: the newest version is ${newest}`);
+      newestHeaderRef = chain[0].trailer.header;
       const chosen = chain[newest - asOf];
       trailer = chosen.trailer;
       this.#validEnd = chosen.validEnd;
@@ -883,9 +887,14 @@ export class JazminReader {
     if (this.#access?.expires) {
       const expires = Date.parse(this.#access.expires);
       if (!Number.isFinite(expires)) throw new JazminFormatError("This key's expiry date is not valid"); // fail closed
+      // The clock-rollback guard (spec 7.7) judges against the newest version's write time. When `asOf` opened an
+      // earlier version, decode the newest header (the file-wide header key reads every version) so an expiring key
+      // cannot read an old version by winding the clock back past its own expiry.
+      const writtenHeader =
+        newestHeaderRef && newestHeaderRef.offset !== this.#headerRef.offset ? this.#versionHeader(newestHeaderRef) : header;
       enforceExpiry({
         expires,
-        writtenAt: header.modified || header.created,
+        writtenAt: writtenHeader.modified || writtenHeader.created,
         now: toMs(this.#readOptions.now),
         fileId: this.#fileId,
         keyId: slotId(this.#access.keySecret).toString('hex'),
@@ -1047,19 +1056,32 @@ export class JazminReader {
         note: header.note ? header.note : null,
         rows: header.tables.map((t) => ({ table: t.name, rows: Math.max(0, t.rowCount - t.deletedCount) })),
       });
+      if (version === 0) break; // version 0 is the full write: the chain ends here
+      // Find version k-1. Follow `previous` only when it points to an earlier valid trailer whose header really is
+      // version k-1: a writer that preserves unknown header fields copies `previous` (and `note`) across an append
+      // (spec 11.3), so a stale pointer would skip a version and mis-attribute its note. When `previous` is absent
+      // or does not check out, fall back to the backward scan, which always reaches the adjacent version (and is how
+      // files written before versions, formats 1.0 to 1.7.x, enumerate).
+      const want = version - 1;
+      let next = null;
       if (header.previous !== 0) {
         const trailer = trailerAt(read, header.previous, size);
-        if (!trailer || !(trailer.header.offset < href.offset)) {
-          throw new JazminFormatError("Version chain: a header's previous does not point to an earlier valid trailer");
+        if (trailer && trailer.header.offset < href.offset) {
+          let isPriorVersion = false;
+          try {
+            isPriorVersion = this.#versionHeader(trailer.header).appendCount === want;
+          } catch {
+            isPriorVersion = false;
+          }
+          if (isPriorVersion) next = trailer.header;
         }
-        href = trailer.header;
-      } else if (version > 0) {
-        const step = scanTrailerBelow(read, size, href.offset); // a version written without `previous` (spec 11.3)
-        if (!step) break;
-        href = step.trailer.header;
-      } else {
-        break;
       }
+      if (!next) {
+        const step = scanTrailerBelow(read, size, href.offset);
+        if (!step) throw new JazminFormatError('Version chain: the version before an appended version could not be found');
+        next = step.trailer.header;
+      }
+      href = next;
     }
     return out;
   }
