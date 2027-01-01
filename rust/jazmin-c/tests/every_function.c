@@ -876,6 +876,19 @@ static void versions(void) {
         jazmin_buffer_free(&buffer);
     }
     jazmin_reader_free(reader);
+
+    /* (c) A compaction collapses the history to one version, and a note labels the new version 0 (spec 11.3). */
+    CHECK(GOOD(jazmin_compact(out, NULL, NULL, "{\"note\": \"compacted\"}", &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, &error)));
+    if (GOOD(jazmin_versions(reader, &buffer, &error))) {
+        text = buffer.data == NULL ? "" : (const char *)buffer.data;
+        CHECK(strstr(text, "\"version\":0,") != NULL && strstr(text, "\"note\":\"compacted\"") != NULL);
+        CHECK(strstr(text, "\"version\":1,") == NULL && strstr(text, "\"note\":\"second\"") == NULL);
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_reader_free(reader);
     remove(out);
 }
 

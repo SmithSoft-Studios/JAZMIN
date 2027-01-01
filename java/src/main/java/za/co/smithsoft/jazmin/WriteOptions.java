@@ -16,6 +16,7 @@ public abstract class WriteOptions<T extends WriteOptions<T>> {
     private Long chunkRows;
     private Long chunkBytes;
     private Map<String, Object> metadata;
+    private String note;
 
     WriteOptions() {
     }
@@ -93,10 +94,22 @@ public abstract class WriteOptions<T extends WriteOptions<T>> {
         return metadata;
     }
 
+    /**
+     * A note for the version this write records (spec 11.3): it appears in {@link JazminReader#versions()}. An empty
+     * note is left out.
+     */
+    public T note(String note) {
+        this.note = note;
+        return self();
+    }
+
     /** The members that every way of writing has. */
     void shared(Map<String, Object> members) {
         if (metadata != null) {
             members.put("metadata", metadata);
+        }
+        if (note != null && !note.isEmpty()) {
+            members.put("note", note);
         }
         if (codec != null) {
             members.put("codec", codec);

@@ -19,6 +19,7 @@ public final class CompactOptions {
     private Long chunkBytes;
     private Boolean compactIndexes;
     private Boolean regroup;
+    private String note;
 
     public CompactOptions() {
     }
@@ -90,6 +91,15 @@ public final class CompactOptions {
         return this;
     }
 
+    /**
+     * A note for the version this compaction records (spec 11.3): it appears in {@link JazminReader#versions()}. An
+     * empty note is left out. (A compaction collapses the history, so the compacted file is one version again.)
+     */
+    public CompactOptions note(String note) {
+        this.note = note;
+        return this;
+    }
+
     /** The options as the C library takes them; no secret is among them. */
     String json() {
         Map<String, Object> members = new LinkedHashMap<>();
@@ -110,6 +120,9 @@ public final class CompactOptions {
         }
         if (regroup != null) {
             members.put("regroup", regroup);
+        }
+        if (note != null && !note.isEmpty()) {
+            members.put("note", note);
         }
         return members.isEmpty() ? null : Json.write(members);
     }

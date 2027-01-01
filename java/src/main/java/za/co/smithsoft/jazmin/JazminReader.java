@@ -85,6 +85,28 @@ public final class JazminReader implements AutoCloseable {
         return FileDescription.from(Json.parse(describeJson("file")));
     }
 
+    /** The file's versions as JSON (spec 11.3): the array {@link #versions()} parses. */
+    public String versionsJson() throws IOException {
+        return call((arena, reader, error) -> {
+            MemorySegment out = Native.bufferPlace(arena);
+            Native.check((int) Native.VERSIONS.invokeExact(reader, out, error), error);
+            return Native.takenText(out);
+        });
+    }
+
+    /**
+     * The file's versions, newest first (spec 11.3): each with its number (0 is the full write, <i>k</i> the file
+     * after <i>k</i> appends), when it was written, its note (or null) and each table's live row count. Open an
+     * earlier version with {@link OpenOptions#asOf(long)}. For an access-controlled file this needs the owner key.
+     */
+    public List<Version> versions() throws IOException {
+        List<Version> out = new ArrayList<>();
+        for (Object version : Json.list(Json.parse(versionsJson()))) {
+            out.add(Version.from(version));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
     /** The files stored in this file that this key sees. */
     public List<StoredFile> files() throws IOException {
         List<StoredFile> out = new ArrayList<>();
