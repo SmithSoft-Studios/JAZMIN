@@ -148,7 +148,7 @@ fn values_at_the_edges_are_read_back_as_they_were_written() {
         ]
     };
     let mut rows = vec![
-        row(i64::MIN, f64::NAN, "", "0", -8_640_000_000_000_000, false, b"", "null"),
+        row(i64::MIN, f64::NAN, "", "0", -8_640_000_000_000_000, false, b"", "false"),
         row(
             i64::MAX,
             -0.0,

@@ -908,6 +908,13 @@ numbers: their releases are under "Python package" and "Java library" headings.
   wider than the policy. The origin check also now matches `new URL(o).origin === o` exactly, rejecting a written-out
   default port (`:443`), a mixed-case host and userinfo — the few forms Python accepted but JavaScript/.NET dropped.
   A conformant writer never emits these, so written files are unaffected.
+- **Core: a `json` value of the JSON literal `null` is refused on write.** The format spec (§5.1) says a `json`
+  value must never be the JSON literal `null` — that is a null cell. The core writer accepted an explicit
+  `Value::Json(Json::Null)` anyway and stored a present `json` cell holding `null`, which each implementation then read
+  back differently. The writer now rejects it with a clear validation error, naming the column. This was only
+  reachable by constructing the value directly through the Rust core API (and so affects the C, Python, Java, Go,
+  Swift and C++ bindings that share the core); the import and conversion paths already fold a JSON `null` to a null
+  cell, and the .NET and JavaScript libraries already treat it as a null cell, so no written file changes.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
