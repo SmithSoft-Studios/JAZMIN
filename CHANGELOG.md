@@ -955,6 +955,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
   only ever store a valid date or none, so this bit only a validly-signed file from another or an older writer; the
   browser library and the Rust core already failed closed, so this was a JavaScript-only conformance gap. No file
   format change.
+- **Rust core: `rotate_owner_key` reissues a key exactly when it keeps a key slot.** Rotation checked which grants had
+  expired against the clock read at the start, but the new version was written as of the clock read again at write
+  time. A grant expiring in the window between the two was reissued a new access key yet left out of the file — so the
+  key it handed back opened nothing. Rotation now pins one instant and writes the new version as of it, so a grant is
+  reissued precisely when it keeps a slot, matching the JavaScript and .NET libraries. No file format change.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
