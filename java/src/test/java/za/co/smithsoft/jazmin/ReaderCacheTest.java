@@ -62,6 +62,26 @@ class ReaderCacheTest {
     }
 
     @Test
+    void usingALeasedReaderAfterItIsReleasedIsRefusedNotUndefined(@TempDir Path folder) throws IOException {
+        Path path = folder.resolve("f.jzm");
+        Files.copy(FIXTURES.resolve("js-plain.jzm"), path);
+        try (JazminReaderCache cache = new JazminReaderCache()) {
+            JazminReaderLease lease = cache.open(path);
+            JazminReader reader = lease.reader(); // a reference kept past the lease, which the docs say not to do
+            assertEquals(500, reader.count());
+            lease.release();
+            // The cache may now have freed or reused the reader, so the held reference must refuse to read rather than
+            // reach freed memory. Before this guard the call passed through to a dangling reader.
+            assertTrue(reader.isClosed());
+            assertThrows(IllegalStateException.class, reader::count);
+            // The cache is still usable: a fresh lease reads as before.
+            try (JazminReaderLease again = cache.open(path)) {
+                assertEquals(500, again.reader().count());
+            }
+        }
+    }
+
+    @Test
     void aPasswordFileIsKeptOpenAndReopenedFromTheCache() throws IOException {
         Path path = FIXTURES.resolve("js-password.jzm");
         try (JazminReaderCache cache = new JazminReaderCache()) {

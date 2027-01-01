@@ -590,4 +590,18 @@ public final class JazminReader implements AutoCloseable {
             use.writeLock().unlock();
         }
     }
+
+    /**
+     * Shuts off this borrowed view when its {@link JazminReaderLease} is released: after calls under way finish, later
+     * ones throw "The reader is closed" instead of reaching a reader the cache may have freed or reused. It does not
+     * free the reader - the lease owns it.
+     */
+    void invalidateView() {
+        use.writeLock().lock();
+        try {
+            handle.markFreed();
+        } finally {
+            use.writeLock().unlock();
+        }
+    }
 }

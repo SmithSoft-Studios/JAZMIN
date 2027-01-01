@@ -941,6 +941,11 @@ numbers: their releases are under "Python package" and "Java library" headings.
   bypassing the tool's exit-code contract. It now rejects a non-finite, negative or fractional `size`, and reserves the
   buffer up front, so a size too large to hold is a clean usage error (exit 64) and no file is written. The
   command-line tool is unreleased, so this is pre-release hardening; the libraries are unaffected.
+- **Java: a leased reader used after its lease is released is refused, not left undefined.** A `JazminReaderCache`
+  lease hands out a borrowed reader that is valid only while the lease is open. The borrowed reader's closed-check was
+  never set when the lease was released, so a reference kept past the lease (which the docs say not to do) passed the
+  check and reached a reader the cache may have freed or reused. Releasing the lease now shuts off the borrowed reader,
+  so a later call throws "The reader is closed" rather than reaching freed memory. No file format change.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
