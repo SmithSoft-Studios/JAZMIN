@@ -935,6 +935,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   to the importer (bad syntax, trailing data, or nesting too deep) — valid UTF-8 but not valid JSON — leaked a raw
   `System.Text.Json` exception from both the string and the streaming import paths; it is now wrapped in a
   `JazminValidationException`, the error type the Rust core and JavaScript give.
+- **Command-line tool: a stored file too large to allocate is refused, not an abort.** A `create` or `append` spec can
+  describe a stored file as a repeated unit to a `size` (`"content": {"repeat": "...", "size": N}`). The tool built the
+  bytes with a plain collect, so an unreasonable `size` (for example `1e18`) aborted the process while allocating —
+  bypassing the tool's exit-code contract. It now rejects a non-finite, negative or fractional `size`, and reserves the
+  buffer up front, so a size too large to hold is a clean usage error (exit 64) and no file is written. The
+  command-line tool is unreleased, so this is pre-release hardening; the libraries are unaffected.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

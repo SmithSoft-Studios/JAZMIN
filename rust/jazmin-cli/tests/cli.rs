@@ -323,6 +323,25 @@ fn create_rejects_a_kdf_iteration_count_beyond_32_bits() {
 }
 
 #[test]
+fn create_rejects_a_stored_file_too_large_to_allocate() {
+    // A crafted spec asks for a repeated stored file of 10^18 bytes. The tool must refuse it with a clean usage
+    // error and leave no file, not try to allocate it and abort - which would bypass the exit-code contract.
+    let dir = scratch("huge-stored-file");
+    let spec = dir.join("spec.json");
+    std::fs::write(
+        &spec,
+        r#"{"columns":[{"name":"a","type":"int"}],"rows":[],
+            "files":[{"path":"big.bin","content":{"repeat":"AA==","size":1e18}}]}"#,
+    )
+    .unwrap();
+    let jzm = dir.join("huge.jzm");
+    let (_, err, code) = jazmin(&["create", jzm.to_str().unwrap(), "--spec", spec.to_str().unwrap()]);
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains("\"kind\":\"usage\""), "{err}");
+    assert!(!jzm.exists(), "no file is left");
+}
+
+#[test]
 fn append_adds_rows() {
     let dir = scratch("append");
     let csv = dir.join("in.csv");
