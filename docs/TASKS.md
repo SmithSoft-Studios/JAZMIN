@@ -158,10 +158,13 @@ fixtures built:** `spec/fixtures/js-versioned.jzm` and `dotnet-versioned.jzm` (w
 (JSON built in the core, `jazmin::describe::versions`, so the binding and the CLI agree), the `"asOf"` open option
 and a `"note"` write option (`rust/jazmin-c/src/tests.rs` + the `every_function.c` versions section); the Python
 binding's `reader.versions()`, `jazmin.open(..., as_of=k)` and `note=` on write/append/compact
-(`python/tests/test_versions.py`), with USER-GUIDE §27.9 and §28. **Still to do:** the Java/Go/Swift/C++ bindings,
-the CLI (`jazmin versions`, `--as-of`), and a cross-language conformance level (deferred until the bindings implement
-the feature, so every conformance runner passes it). Two parity follow-ups (see "Keeping the libraries in step"): the
-browser reader's `versions()`/`asOf`, and a `note` on the JS/.NET/Python group-commit/transaction writers.
+(`python/tests/test_versions.py`), with USER-GUIDE §27.9 and §28. **Java built:** `reader.versions()` → `List<Version>`
+(thin wrapper over the C binding's `jazmin_versions`), `OpenOptions.asOf(k)`, and a `note` on the create/append/compact
+options (`java/src/test/java/za/co/smithsoft/jazmin/VersionsTest.java`, reading the same cross-language fixtures;
+USER-GUIDE §29). **Still to do:** the Go/Swift/C++ bindings, the CLI (`jazmin versions`, `--as-of`), and a
+cross-language conformance level (deferred until the bindings implement the feature, so every conformance runner passes
+it). Two parity follow-ups (see "Keeping the libraries in step"): the browser reader's `versions()`/`asOf`, and a
+`note` on the JS/.NET/Python group-commit/transaction writers.
 **#670 native
 command-line tool** over the Rust core (`rust/jazmin-cli`, binary `jazmin`): design in `docs/design/cli.md`; the read
 surface is built (`inspect`, `schema`, `query`, `count`, `verify`, `check`, `keygen`; JSON out; secrets from

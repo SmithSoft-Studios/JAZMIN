@@ -67,7 +67,7 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 | Viewer / browser reader | ✅ | — | — | — | — | — |
 | Schema codegen — C#/TS (`--as cs\|ts`, J-8) | ✅ | — | — | — | — | — |
 | — Net-new, missing everywhere — | | | | | | |
-| File versions / "what changed" (#305) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| File versions / "what changed" (#305) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ## The gap program (parity first)
 

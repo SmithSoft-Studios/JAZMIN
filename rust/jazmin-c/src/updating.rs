@@ -197,10 +197,11 @@ pub(crate) fn updated_json(done: Vec<(String, jazmin::Updated)>) -> Json {
 }
 
 /// The options for jazmin_compact: the file-wide options to write the new version with (a codec, a level, chunk
-/// sizes, and whether to make each index one piece), with the key or password that opens the file. A compaction makes
-/// no row or share changes, so those options (which an update takes) are not accepted here.
+/// sizes, whether to make each index one piece, whether to regroup, and a `note` for the new version), with the key or
+/// password that opens the file. A compaction makes no row or share changes, so those options (which an update takes)
+/// are not accepted here.
 pub(crate) fn compact_options(key: Option<&str>, password: Option<&str>, text: Option<&str>) -> Result<Update, Error> {
-    const KNOWN: [&str; 6] = ["codec", "level", "chunkRows", "chunkBytes", "compactIndexes", "regroup"];
+    const KNOWN: [&str; 7] = ["codec", "level", "chunkRows", "chunkBytes", "compactIndexes", "regroup", "note"];
     let mut out = Update {
         key: key.map(str::to_owned),
         password: password.map(str::to_owned),
@@ -212,6 +213,11 @@ pub(crate) fn compact_options(key: Option<&str>, password: Option<&str>, text: O
                 "compactIndexes" => out.compact_indexes = Some(flag(NAME, "compactIndexes", &value)?),
                 // Stores each partition's rows together (a file shared with access keys), as the core's regroup does.
                 "regroup" => out.regroup = flag(NAME, "regroup", &value)?,
+                // The note for the new version 0 this compaction writes (spec 11.3); an empty note is left out.
+                "note" => match value {
+                    Json::String(note) => out.note = (!note.is_empty()).then_some(note),
+                    _ => return Err(wrong(NAME, "note", "a string (this version's note, spec 11.3)")),
+                },
                 _ => written(
                     NAME,
                     &member,

@@ -3604,3 +3604,34 @@ fn versions_enumerate_newest_first_and_open_as_of() {
         assert_eq!(open_with(name, None, Some(&past)).unwrap_err().0, JAZMIN_VALIDATION);
     }
 }
+
+#[test]
+fn a_compaction_takes_its_own_version_note() {
+    // The core writes a compaction's note as the new version 0 (spec 11.3); jazmin_compact now carries that option, so
+    // a compaction's note works through the C interface, and the collapsed history leaves only that one version.
+    let folder = Folder::new("compact-note");
+    let path = folder.file("out.jzm");
+    let options = CString::new(r#"{"columns": [{"name": "id", "type": "int", "nullable": false}], "note": "first"}"#).unwrap();
+    let writer = create(&path, None, None, &options).unwrap();
+    let insert = b"[{\"id\":1},{\"id\":2}]";
+    ok(outcome(|e| unsafe {
+        jazmin_writer_json(writer, null(), c"insert".as_ptr(), null(), insert.as_ptr(), insert.len(), e)
+    }));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    let compacted = CString::new(r#"{"note": "compacted"}"#).unwrap();
+    let done = bytes_of(|out, error| unsafe { jazmin_compact(path.as_ptr(), null(), null(), compacted.as_ptr(), out, error) });
+    assert!(done.is_ok(), "{done:?}");
+
+    let mut reader = null_mut();
+    let (status, _) = outcome(|e| unsafe { jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, e) });
+    assert_eq!(status, JAZMIN_OK);
+    let json = versions_text(reader).unwrap();
+    assert!(
+        json.contains(r#""version":0,"#) && json.contains(r#""note":"compacted""#),
+        "compaction's note: {json}"
+    );
+    assert!(!json.contains(r#""version":1,"#), "history collapsed to one version: {json}");
+    unsafe { jazmin_reader_free(reader) };
+}

@@ -8555,6 +8555,26 @@ CompactResult done = Jazmin.compact(path, new CompactOptions().key(ownerKey).com
 
 A runnable tour of the key service is [java/examples/KeyService.java](../java/examples/KeyService.java).
 
+**The versions a file keeps** (spec 11.3). `reader.versions()` gives a `List<Version>`, newest first: each `Version`
+has `version()` (0 is the full write, *k* the file after *k* appends), `writtenAt()` (an `Instant`), `note()` (null
+when none) and `rows()` — one `Version.TableRows` per table with its `table()` name and live `rows()` count. Open the
+file as it was at an earlier version with `OpenOptions.asOf(k)`, and label the version you write with `note(...)` on
+the create, append or compact options:
+
+```java
+try (JazminReader reader = Jazmin.open(path)) {
+    for (Version v : reader.versions()) {                         // newest first
+        System.out.println(v.version() + " " + v.note() + " " + v.rows());
+    }
+}
+try (JazminReader q1 = Jazmin.open("sales.jzm", new OpenOptions().asOf(0))) { /* the file before Q2 was appended */ }
+
+Jazmin.append(path, new AppendOptions().note("Q2 sales")).rows(arrow).finish();
+```
+
+A version past the newest, or a negative one, is a validation error (`JazminException`). The chain never crosses a
+compaction, which collapses the history to one version. A shared file's `versions()` needs the owner key.
+
 ## 30. Go: reading
 
 The repository has a Go module, [go/](../go/README.md), that reads JAZMIN files by calling the C library of section 28.

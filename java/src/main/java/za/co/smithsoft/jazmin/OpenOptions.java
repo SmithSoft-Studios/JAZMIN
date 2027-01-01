@@ -22,6 +22,7 @@ public final class OpenOptions {
     Instant now;
     Path accessState;
     boolean noAccessState;
+    Long asOf;
 
     public OpenOptions() {
     }
@@ -90,6 +91,16 @@ public final class OpenOptions {
         return this;
     }
 
+    /**
+     * Opens the file as of an earlier version (spec 11.3): the version number from {@link JazminReader#versions()} —
+     * 0 is the full write, <i>k</i> the file after <i>k</i> appends. A version past the newest is refused. Without
+     * this, the newest version is opened.
+     */
+    public OpenOptions asOf(long version) {
+        this.asOf = version;
+        return this;
+    }
+
     /** The folder for the record of when a key that expires last opened the file: one of the user's own, when not given. */
     public OpenOptions accessState(Path folder) {
         this.accessState = folder;
@@ -115,6 +126,9 @@ public final class OpenOptions {
         } else if (accessState != null) {
             members.put("accessState", accessState.toString());
         }
+        if (asOf != null) {
+            members.put("asOf", asOf);
+        }
         return members.isEmpty() ? null : Json.write(members);
     }
 
@@ -122,6 +136,6 @@ public final class OpenOptions {
     @Override
     public String toString() {
         return "OpenOptions[key=" + key + ", password=" + password + ", unlockToken=" + unlockToken + ", now=" + now
-                + ", accessState=" + (noAccessState ? "none" : accessState) + "]";
+                + ", accessState=" + (noAccessState ? "none" : accessState) + ", asOf=" + asOf + "]";
     }
 }
