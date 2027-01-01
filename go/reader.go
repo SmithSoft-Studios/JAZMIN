@@ -200,12 +200,12 @@ func (r *Reader) VersionsJSON() ([]byte, error) {
 // after k appends), when it was written, its note (nil when none) and each table's live row count. An append-only
 // file keeps its history, so this walks it; a file written before versions enumerates by the backward trailer scan.
 // Open the file as of an earlier version with WithAsOf. A shared file needs the owner key.
-func (r *Reader) Versions() ([]Version, error) {
+func (r *Reader) Versions() ([]FileVersion, error) {
 	raw, err := r.versionsRaw()
 	if err != nil {
 		return nil, err
 	}
-	var versions []Version
+	var versions []FileVersion
 	if err := json.Unmarshal(raw, &versions); err != nil {
 		return nil, &Error{Code: statusInternal, Message: "jazmin: the versions list was not valid JSON: " + err.Error()}
 	}
@@ -367,8 +367,9 @@ func (r *Reader) Verify() (map[string]any, error) {
 	return out, nil
 }
 
-// Version is one version a file holds (spec 11.3), as Reader.Versions reports it.
-type Version struct {
+// FileVersion is one version a file holds (spec 11.3), as Reader.Versions reports it. (Named FileVersion, not
+// Version, because the package's Version function already reports the C library's version string.)
+type FileVersion struct {
 	// Version is the version number: 0 is the full write, k the file after k appends.
 	Version uint64 `json:"version"`
 	// WrittenAt is when this version was written, as ISO 8601 text (the same form FileDescription uses).

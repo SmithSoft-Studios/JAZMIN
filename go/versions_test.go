@@ -6,7 +6,7 @@ import (
 )
 
 // liveRows sums a version's per-table live row counts.
-func liveRows(v Version) uint64 {
+func liveRows(v FileVersion) uint64 {
 	var n uint64
 	for _, t := range v.Rows {
 		n += t.Rows

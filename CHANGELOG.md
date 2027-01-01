@@ -30,7 +30,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
   already set it), so a compaction's note now works through the C interface too. The command-line tool now has a
   `jazmin versions` command and an `--as-of N` option on its read commands (`inspect`, `schema`, `query`, `get`,
   `count`, `versions`), printing the same JSON the libraries give. The Go module now has versions too
-  (`reader.Versions()` → `[]Version`, the `WithAsOf(k)` open option, and the `"asOf"` open option its `WithOpenOptions`
+  (`reader.Versions()` → `[]FileVersion`, the `WithAsOf(k)` open option, and the `"asOf"` open option its `WithOpenOptions`
   already carried), reading the same cross-language fixtures. The remaining language bindings (Swift, C++) and a
   cross-language conformance level follow in later slices. Design: `docs/design/versions.md`.
 - **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
