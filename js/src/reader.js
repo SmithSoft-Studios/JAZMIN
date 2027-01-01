@@ -1047,8 +1047,8 @@ export class JazminReader {
     const read = (position, length) => this.#source.read(position, length);
     const out = [];
     let href = this.#headerRef;
+    let header = this.#versionHeader(href);
     for (;;) {
-      const header = this.#versionHeader(href);
       const version = header.appendCount;
       out.push({
         version,
@@ -1061,27 +1061,33 @@ export class JazminReader {
       // version k-1: a writer that preserves unknown header fields copies `previous` (and `note`) across an append
       // (spec 11.3), so a stale pointer would skip a version and mis-attribute its note. When `previous` is absent
       // or does not check out, fall back to the backward scan, which always reaches the adjacent version (and is how
-      // files written before versions, formats 1.0 to 1.7.x, enumerate).
+      // files written before versions, formats 1.0 to 1.7.x, enumerate). The candidate header decoded for the check
+      // is reused as the next step's, so each version's header is decoded once - the validation adds no extra work.
       const want = version - 1;
-      let next = null;
+      let nextHref = null;
+      let nextHeader = null;
       if (header.previous !== 0) {
         const trailer = trailerAt(read, header.previous, size);
         if (trailer && trailer.header.offset < href.offset) {
-          let isPriorVersion = false;
           try {
-            isPriorVersion = this.#versionHeader(trailer.header).appendCount === want;
+            const candidate = this.#versionHeader(trailer.header);
+            if (candidate.appendCount === want) {
+              nextHref = trailer.header;
+              nextHeader = candidate;
+            }
           } catch {
-            isPriorVersion = false;
+            nextHref = null;
           }
-          if (isPriorVersion) next = trailer.header;
         }
       }
-      if (!next) {
+      if (nextHref === null) {
         const step = scanTrailerBelow(read, size, href.offset);
         if (!step) throw new JazminFormatError('Version chain: the version before an appended version could not be found');
-        next = step.trailer.header;
+        nextHref = step.trailer.header;
+        nextHeader = this.#versionHeader(nextHref);
       }
-      href = next;
+      href = nextHref;
+      header = nextHeader;
     }
     return out;
   }

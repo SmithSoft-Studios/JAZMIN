@@ -1035,9 +1035,9 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         var size = _fileBytes;
         var output = new List<JazminVersion>();
         var href = _headerRef;
+        var header = VersionHeader(href);
         while (true)
         {
-            var header = VersionHeader(href);
             var version = header.AppendCount;
             var rows = header.Tables.Select(t => new JazminVersionTable(t.Name, Math.Max(0, t.RowCount - t.DeletedCount))).ToList();
             output.Add(new JazminVersion(version, DateTimeOffset.FromUnixTimeMilliseconds(version == 0 ? header.Created : header.Modified),
@@ -1047,19 +1047,28 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             // is version k-1: a writer that preserves unknown header fields copies `previous` (and `note`) across an
             // append (spec 11.3), so a stale pointer would skip a version and mis-attribute its note. When `previous`
             // is absent or does not check out, fall back to the backward scan, which always reaches the adjacent
-            // version (and is how files written before versions, formats 1.0 to 1.7.x, enumerate).
+            // version (and is how files written before versions, formats 1.0 to 1.7.x, enumerate). The candidate
+            // header decoded for the check is reused as the next step's, so each version's header is decoded once.
             var want = version - 1;
-            SectionRef? viaPrevious = null;
+            SectionRef? nextHref = null;
+            HeaderDef? nextHeader = null;
             if (header.Previous != 0 && TrailerAt(Read, (long)header.Previous, size) is { } candidate && candidate.Header.Offset < href.Offset)
             {
-                var isPriorVersion = false;
-                try { isPriorVersion = VersionHeader(candidate.Header).AppendCount == want; }
-                catch (JazminException) { isPriorVersion = false; }
-                if (isPriorVersion) viaPrevious = candidate.Header;
+                try
+                {
+                    var candidateHeader = VersionHeader(candidate.Header);
+                    if (candidateHeader.AppendCount == want) { nextHref = candidate.Header; nextHeader = candidateHeader; }
+                }
+                catch (JazminException) { nextHref = null; }
             }
-            href = viaPrevious
-                ?? ScanTrailerBelow(Read, size, href.Offset)?.Trailer.Header
-                ?? throw new JazminFormatException("Version chain: the version before an appended version could not be found");
+            if (nextHref is null)
+            {
+                nextHref = ScanTrailerBelow(Read, size, href.Offset)?.Trailer.Header
+                    ?? throw new JazminFormatException("Version chain: the version before an appended version could not be found");
+                nextHeader = VersionHeader(nextHref);
+            }
+            href = nextHref;
+            header = nextHeader!;
         }
         return output;
     }

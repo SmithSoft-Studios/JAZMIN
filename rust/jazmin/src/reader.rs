@@ -1238,8 +1238,8 @@ impl Reader {
         }
         let mut out = Vec::new();
         let mut header_ref = inner.header_ref;
+        let mut header = self.version_header(header_ref)?;
         loop {
-            let header = self.version_header(header_ref)?;
             let version = header.append_count;
             let written_at = if version == 0 { header.created } else { header.modified };
             let note = (!header.note.is_empty()).then(|| header.note.clone());
@@ -1261,20 +1261,27 @@ impl Reader {
             // is version k-1: a writer that preserves unknown header fields copies `previous` (and `note`) across an
             // append (spec 11.3), so a stale pointer would skip a version and mis-attribute its note. When `previous`
             // is absent or does not check out, fall back to the backward scan, which always reaches the adjacent
-            // version (and is how files written before versions, formats 1.0 to 1.7.x, enumerate).
+            // version (and is how files written before versions, formats 1.0 to 1.7.x, enumerate). The candidate
+            // header decoded for the check is reused as the next step's, so each version's header is decoded once.
             let want = version - 1;
             let via_previous = if header.previous != 0 {
                 trailer_at(inner.source.as_ref(), header.previous, inner.size)?
                     .filter(|trailer| trailer.header.offset < header_ref.offset)
-                    .filter(|trailer| self.version_header(trailer.header).is_ok_and(|h| h.append_count == want))
+                    .and_then(|trailer| match self.version_header(trailer.header) {
+                        Ok(h) if h.append_count == want => Some((trailer.header, h)),
+                        _ => None,
+                    })
             } else {
                 None
             };
-            header_ref = match via_previous {
-                Some(trailer) => trailer.header,
-                None => scan_trailer_below(inner.source.as_ref(), inner.size, header_ref.offset)?
-                    .map(|(trailer, _)| trailer.header)
-                    .ok_or_else(|| bad("Version chain: the version before an appended version could not be found"))?,
+            (header_ref, header) = match via_previous {
+                Some(pair) => pair,
+                None => {
+                    let trailer = scan_trailer_below(inner.source.as_ref(), inner.size, header_ref.offset)?
+                        .map(|(trailer, _)| trailer.header)
+                        .ok_or_else(|| bad("Version chain: the version before an appended version could not be found"))?;
+                    (trailer, self.version_header(trailer)?)
+                }
             };
         }
         Ok(out)
