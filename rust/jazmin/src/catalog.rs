@@ -276,6 +276,10 @@ pub(crate) struct Header {
     /// An access-controlled file's sections that only its owner reads (spec 7.6.5).
     pub access: Option<AccessInfo>,
     pub deltas: Vec<SectionRef>,
+    /// The offset of the previous version's trailer (spec 11.3), or 0 on a file's first version.
+    pub previous: u64,
+    /// This version's optional note (spec 11.3); empty when there is none.
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -450,6 +454,8 @@ pub(crate) fn decode_header(buf: &[u8]) -> Result<Header> {
                 h.access = Some(access);
             }
             11 => h.deltas.push(read_ref(v.bytes()?)?),
+            12 => h.previous = v.num()?,
+            13 => h.note = v.text()?,
             _ => {}
         }
         Ok(())

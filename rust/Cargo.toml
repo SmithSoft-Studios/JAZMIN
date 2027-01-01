@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["jazmin", "jazmin-c"]
+members = ["jazmin", "jazmin-c", "jazmin-cli"]

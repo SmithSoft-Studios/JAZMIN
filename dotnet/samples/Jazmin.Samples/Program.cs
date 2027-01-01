@@ -1193,6 +1193,21 @@ using (var schemaTxns = schemaReader.OpenTable("transactions"))
 }
 // 52. https://json-schema.org/draft/2020-12/schema | clients 2 cols required [] | transactions.Amount {"type":["number","null"]}
 
+// --- 53. Versions: the history an append-only file keeps (USER-GUIDE 17.8). Each write/append/compact may carry a
+// note; Versions() lists them newest-first, and JazminReadOptions.AsOf opens the file as of an earlier version.
+var salesPath = Path.Combine(dir, "sales53.jzm");
+var salesColumns = new JazminColumn[] { new("id", JazminType.Int) { Nullable = false }, new("amount", JazminType.Int) };
+using (var salesWriter = JazminWriter.Create(salesPath, salesColumns, new JazminWriteOptions { Note = "Q1" }))
+    salesWriter.WriteRow(new Dictionary<string, object?> { ["id"] = 1, ["amount"] = 10 });
+JazminFile.Append(salesPath, new JazminAppend { Insert = [new Dictionary<string, object?> { ["id"] = 2, ["amount"] = 20 }], Note = "Q2 added" });
+using (var salesReader = JazminReader.Open(salesPath))
+using (var salesAtZero = JazminReader.Open(salesPath, new JazminReadOptions { AsOf = 0 }))
+{
+    var labels = string.Join(", ", salesReader.Versions().Select(v => $"{v.Version}:{v.Note}"));
+    Console.WriteLine($"53. {labels} | asOf 0 rows {salesAtZero.Rows().Count()}");
+}
+// 53. 1:Q2 added, 0:Q1 | asOf 0 rows 1
+
 Directory.Delete(dir, true);
 
 /// <summary>

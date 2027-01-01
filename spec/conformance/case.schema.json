@@ -6,7 +6,7 @@
   "required": ["level", "about", "cases"],
   "additionalProperties": false,
   "properties": {
-    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "write", "sequences"] },
+    "level": { "enum": ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "write", "sequences", "versions"] },
     "about": { "type": "string", "minLength": 1 },
     "cases": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/$defs/case" }, { "$ref": "#/$defs/writeCase" }, { "$ref": "#/$defs/sequenceCase" }] } }
   },
@@ -68,6 +68,7 @@
           "properties": {
             "key": { "$ref": "#/$defs/secret" }, "password": { "$ref": "#/$defs/secret" }, "unlockToken": { "$ref": "#/$defs/secret" },
             "now": { "$ref": "#/$defs/time" },
+            "asOf": { "type": "integer", "minimum": 0 },
             "unlock": {
               "type": "array",
               "items": {
@@ -84,7 +85,7 @@
           "required": ["op"],
           "additionalProperties": false,
           "properties": {
-            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "merged", "package", "actions", "access", "shapes", "shape", "verify-publisher", "send"] },
+            "op": { "enum": ["open", "describe", "rows", "find", "count", "get", "verify", "read-all", "files", "read-file", "read-file-range", "locks", "masked", "merged", "package", "actions", "access", "shapes", "shape", "verify-publisher", "send", "versions"] },
             "update": { "$ref": "#/$defs/changedRows" },
             "add": { "$ref": "#/$defs/changedRows" },
             "delete": { "$ref": "#/$defs/changedRows" },
@@ -181,6 +182,22 @@
             "json": { "type": "string" },
             "xml": { "type": "string" },
             "describe": { "$ref": "#/$defs/description" },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["version", "note", "rows"],
+                "additionalProperties": false,
+                "properties": {
+                  "version": { "type": "integer", "minimum": 0 },
+                  "note": { "type": ["string", "null"] },
+                  "rows": {
+                    "type": "array",
+                    "items": { "type": "object", "required": ["table", "rows"], "additionalProperties": false, "properties": { "table": { "type": "string" }, "rows": { "type": "integer", "minimum": 0 } } }
+                  }
+                }
+              }
+            },
             "publisher": { "$ref": "#/$defs/publisher" },
             "verify": {
               "type": "object",

@@ -1103,6 +1103,27 @@ group('signed', 'roots', 'The roots a reader trusts decide between certified and
   roots('identifiers-under-another-arc', 'signed-plain', ['test-root'], { held: { arc: '2.999.2' } });
 });
 
+// ---- versions: the history a file holds (spec 11.3) ----
+
+group('versions', 'history', 'Files with a version chain (spec 11.3): three versions, each with a note, newest first; '
+  + 'and opening the file as of an earlier version. writtenAt is a real time that differs per fixture, so the cases '
+  + 'compare only each version\'s number, note and live row count.', (add) => {
+  const files = both('versioned');
+  add('list', ['11.3'], files, { op: 'versions' });
+  add('as-of-the-first-version-count', ['11.3'], files, { op: 'count' }, { open: { asOf: 0 } });
+  add('as-of-the-first-version-rows', ['11.3'], files, { op: 'rows', select: ['id'] }, { open: { asOf: 0 } });
+  add('as-of-the-middle-version-count', ['11.3'], files, { op: 'count' }, { open: { asOf: 1 } });
+  // As of the newest version is the same as opening normally.
+  add('as-of-the-newest-version-count', ['11.3'], files, { op: 'count' }, { open: { asOf: 2 } });
+  // A version past the newest is a validation error (spec 11.3).
+  add('as-of-past-the-newest', ['11.3'], files, { op: 'count' }, { open: { asOf: 9 } });
+});
+
+group('versions', 'appended', 'A file written before versions (formats 1.0-1.7.x) holds no version chain, so its versions '
+  + 'are found by the backward trailer scan (spec 11.2): two versions, neither with a note.', (add) => {
+  add('list', ['11.2', '11.3'], both('appended'), { op: 'versions' });
+});
+
 // ---- level: write (each implementation writes the case; then every library reads what each wrote) ----
 
 const writeGroups = [];

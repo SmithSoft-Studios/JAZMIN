@@ -3926,6 +3926,53 @@ more. The same trial found that an append of many rows costs about what an appen
 The file is an ordinary appended file: a batch can't be told from an `append()` with the same rows, and every 1.x
 release reads it. A batch is one append, so `autoCompact` and `appendCount` count it once.
 
+### 17.8 Versions: the history an append-only file keeps
+
+Because an append leaves the earlier versions' bytes in place (section 17), a file is its own history. **Version 0** is
+the full write; **version _k_** is the file after _k_ appends. Each write, append or compact may carry a `note`, and a
+reader can list every version and open the file **as of** an earlier one — seeing only what that version held.
+
+```js
+import { write, append, open } from '@smithsoft-studios/jazmin';
+
+write('sales.jzm', q1, { columns, note: 'Q1' });
+append('sales.jzm', { insert: q2, note: 'Q2 added' });
+
+const r = open('sales.jzm');
+r.versions();
+// [ { version: 1, writtenAt: 1735689600000, note: 'Q2 added', rows: [ { table: '', rows: 2000 } ] },
+//   { version: 0, writtenAt: 1735603200000, note: 'Q1',       rows: [ { table: '', rows: 1000 } ] } ]  (newest first)
+
+const q1Only = open('sales.jzm', { asOf: 0 }); // reads the 1,000 Q1 rows, as the file was before Q2
+```
+
+```csharp
+using Jazmin;
+
+JazminWriter.Create("sales.jzm", columns, new JazminWriteOptions { Note = "Q1" });   // ... write Q1 rows
+JazminFile.Append("sales.jzm", new JazminAppend { Insert = q2, Note = "Q2 added" });
+
+using var r = JazminReader.Open("sales.jzm");
+foreach (var v in r.Versions())                       // newest first: version 1 then 0
+    Console.WriteLine($"{v.Version}: {v.Note} ({v.Rows.Sum(t => t.Rows)} rows at {v.WrittenAt:d})");
+
+using var q1Only = JazminReader.Open("sales.jzm", new JazminReadOptions { AsOf = 0 });
+```
+
+Good to know:
+
+- **It works on every file ever written.** Files from formats 1.0 … 1.7.x carry no version link, so the reader finds
+  the earlier versions by the backward trailer scan (spec §11.2); they simply have no notes.
+- **`compact()` collapses the history** to a single version (the earlier versions' bytes, and their notes, are dropped).
+  Pass a `note` to label the compacted version.
+- **An access-controlled file lists versions only with the owner key** — each version's header is the owner's (spec
+  §7.6). A granted key still reads the file; it just can't enumerate its history.
+- `asOf` past the newest version, or negative, is a validation error. The version chain never crosses a compaction, so
+  within a file the versions are always `0 … s` with no gaps.
+
+The note and the version chain are two optional catalog fields (spec §11.3); they're additive, so older readers ignore
+them and open the file as before.
+
 ## 18. Time-limited access
 
 Give each access key its own access period, and choose per key how strictly it
@@ -6791,6 +6838,8 @@ npx @smithsoft-studios/jazmin --help          # or, installed in a project: npx 
 | `jazmin inspect <file>` | What the file holds, as JSON: format, encryption, tables, rows, chunks, sort order, columns, indexes, access and embedded files |
 | `jazmin query <file> --filter '<json>' --select a,b --offset n --limit n --format jsonl\|json\|csv` | The matching rows, as JSON lines (the default), a JSON array or CSV |
 | `jazmin query <file> --shape '<name>' \| --shape-file <shape.json> --filter '<json>' --format json\|xml` | The output of an export shape saved in the file (by name) or in a JSON file (section 21), as JSON (the default) or XML; `inspect` lists the saved shapes |
+| `jazmin get <file> --row n [--table T] [--select a,b]` | One row by its position (from 0), as a JSON object; a position past the end is a validation error |
+| `jazmin versions <file>` | The file's versions, newest first (spec 11.3): each version's number (0 the full write, *k* after *k* appends), when it was written, its note and each table's live row count. Any read command takes `--as-of N` to open the file as of version *N* |
 | `jazmin explain <file> --filter '<json>' --analyze` | How the query runs and, with `--analyze`, what it read (section 9.6) |
 | `jazmin advise <file> --column account` | Layout advice for lookups of a column (below) |
 | `jazmin convert <input> <output>` | JSON, JSON Lines, CSV or XML to `.jzm` (`--sorted-by a,b`), or `.jzm` to JSON, CSV or XML (`--filter`) |
@@ -6801,6 +6850,10 @@ npx @smithsoft-studios/jazmin --help          # or, installed in a project: npx 
 
 Every command takes `--help`. `--table <name>` picks a table in a file with
 several.
+
+Not yet in the native tool: `schema --as cs|ts` code generation (it stays the JavaScript CLI — the core has no code
+generator), and `explain` / `advise` (they wait on a query plan and index advice in the core). Use the JavaScript CLI
+for code generation in the meantime.
 
 **Keys** come from the environment, `JAZMIN_KEY`, `JAZMIN_PASSWORD` and
 `JAZMIN_UNLOCK_TOKEN`, or from files (`--key-file`, `--password-file`,
@@ -6840,6 +6893,127 @@ account: one value's rows lie in about 49 chunk(s), about 4,708 KB to read (inde
   a partition over more chunks than its rows need (section 17.4), or rows
   were written with partitions mixed; `write()` with `regroup: true` avoids
   that from the start (section 15.5).
+
+### 25.2 The native tool, built on the core (work in progress)
+
+The npm `jazmin` above needs Node. A **single native tool**, also called `jazmin`, is being built on the Rust core
+(`rust/jazmin-cli`, issue `#670`): one binary that drives every operation, with no runtime to install, for agents and
+scripts. It runs the same implementation as the C, Python, Java, Go, Swift and C++ bindings, so the files it writes are
+read by all of them. It is built from the repository today; the owner releases the per-platform binaries later.
+
+The read surface:
+
+```bash
+jazmin inspect <file> [--what file|files|locks|masked|access|package|shapes]
+jazmin schema  <file> [--table T]
+jazmin query   <file> [--filter JSON] [--select a,b] [--offset N] [--limit N] [--reverse] [--format jsonl|json|csv] [--table T]
+jazmin query   <file> (--shape NAME | --shape-file F) [--format json|xml] [--root R] [--filter JSON] [--pretty] [--table T]
+jazmin get     <file> --row N [--table T] [--select a,b]
+jazmin count   <file> [--filter JSON] [--table T]
+jazmin versions <file>         # the versions the file keeps (spec 11.3)
+jazmin verify  <file>          # who published it, and that it is unchanged
+jazmin check   <file> [--quick] # that every section is intact
+jazmin keygen  [--access]      # a new key, or an access key from an owner key
+
+# Any read command (inspect, schema, query, get, count, versions) takes --as-of N
+# to open the file as it was at version N (spec 11.3); a version past the newest
+# is a validation error.
+jazmin count   <file> --as-of 0   # how many rows the file had when first written
+```
+
+It prints JSON on stdout, so an agent can parse it directly. Two things differ from the npm tool on purpose:
+
+- **Secrets are never on the command line** (an argument is world-readable through `ps` and `/proc`). A key, password
+  or unlock token comes from a file, an environment variable or stdin: `--key-file PATH`, `--key-env NAME` or
+  `--key-stdin` (and the same for `--password-*`, `--unlock-token-*`, and `--owner-key-*` for `keygen --access`). At
+  most one secret may come from stdin. `keygen` is the only command that prints a secret.
+- **The exit code is the kind of failure,** so a script can branch without reading the message: `0` success, `1`
+  format, `2` key, `3` unlock-required, `4` access-expired, `5` file-locked, `6` validation, `7` unsupported, `8` io,
+  and `64` for a usage error. With a failure it also prints `{"error":{"status":N,"kind":"...","message":"..."}}`.
+
+```bash
+export OWNER="$(cat owner.key)"
+jazmin query statements.jzm --key-env OWNER --filter '{"account":"ACC-100250"}' --select at,amount --limit 20
+```
+
+The write surface makes and changes files:
+
+```bash
+jazmin create  <file> (--from DATA | --spec SPEC.json) [--format json|jsonl|csv|xml] [--table T]
+                      [--sorted-by a,b] [--chunk-rows N] [--codec none|deflate] [--delimiter S]
+                      [--kdf-iterations N] [--detect-dates] [--no-infer-types]
+jazmin append  <file> (--from DATA | --spec SPEC.json) [--format ...] [--table T]
+jazmin compact <file>
+jazmin convert <in> <out>      # DATA -> .jzm, or .jzm -> json|jsonl|csv, by the extensions
+```
+
+- `create` makes a new file, either by **importing** a data file (JSON, JSON Lines, CSV or XML; the columns are
+  inferred, and the rows are streamed so a file larger than memory still imports) or from a **write spec**, a JSON
+  file in the shape of a conformance `write` case: `columns` (every type, with a list's `item` and an object's
+  `fields`, and `index`), `rows`, `tables` for several, `sortedBy`, `chunkRows`, `codec`, `metadata` and stored
+  `files`. Encrypt it by giving a key or password as a secret (above). A key or password never goes in the spec.
+- `append` adds rows to a table, from a data file or a spec's `insert`; `compact` rewrites the file without the data
+  that appends superseded; `convert` is `create --from` one way and an export the other, chosen by the file
+  extensions.
+- A refused write leaves **no file**: `create` writes beside the target and renames it into place only when complete.
+
+```bash
+jazmin create people.jzm --from people.csv --sorted-by country
+jazmin append people.jzm --from newcomers.json
+jazmin convert people.jzm people.json
+```
+
+The management surface changes a shared file and moves changes between a reader and the owner:
+
+```bash
+jazmin update <file> (--spec SPEC.json | --delete FILTER [--metadata JSON])
+jazmin write-changes <file> --changes CHANGES.json --out CHANGE.jzc
+jazmin apply-changes <file> --change CHANGE.jzc [--overwrite] [--dry-run]
+```
+
+- `update` changes a file with the owner key or password: a `--spec` carries the whole change — delete rows by a
+  filter (spec 9), set or clear a column's mask, grant more access keys or `revoke` some, add or change locks, and set
+  the document's `edit` settings (spec 7.9) — while `--delete` and `--metadata` make a small change without one.
+- `write-changes` lets a reader's key propose changes (rows to `update`, `add` or `delete`) as a **change file**; the
+  owner reviews it and `apply-changes` applies it, reporting how many rows were updated, added and deleted and how
+  many conflicted or were refused. `--dry-run` reports what would happen and writes nothing.
+- In a spec, a shared file's secrets never hold their value: a grant's `key`, a lock's `password` and a revoked key
+  each name an environment variable (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`), so a spec can be kept or shared
+  without the keys in it.
+
+```bash
+# The owner makes a shared file whose 'note' a granted key may change, that key proposes a change, the owner applies it.
+jazmin create board.jzm --spec board-spec.json --key-env OWNER          # grants name keys via {"env":"..."}
+jazmin write-changes board.jzm --changes fix.json --out fix.jzc --key-env READER
+jazmin apply-changes board.jzm --change fix.jzc --key-env OWNER
+```
+
+Stored files, the owner's key service and key rotation round out the tool:
+
+```bash
+jazmin list-files <file>
+jazmin get-file  <file> --path P [--out O]                 # a stored file's bytes, streamed
+jazmin put-file  <file> --path P --from DATA [--media-type T] [--groups g,h] [--lock L]
+
+jazmin issue-unlock-token      <file> --access-key-env NAME   # for an online access key (prints a token)
+jazmin list-unlock-tokens      <file>
+jazmin issue-file-unlock-token <file> --lock L                # for an online file lock (prints a token)
+jazmin list-file-unlock-tokens <file>
+
+jazmin rotate-key       <file> (--new-key-env NAME | --new-password-env NAME) [--kdf-iterations N]
+jazmin rotate-owner-key <file> [--new-owner-key-env NAME]
+```
+
+- `put-file` stores a file (one already at that path takes its place), streamed from disk a block at a time; `get-file`
+  reads one back, to a file with `--out` or to stdout; `list-files` lists them (the same as `inspect --what files`).
+- The **unlock-token** commands are the owner's side of online keys and locks (spec 7.7, 6.8.2): the owner issues a
+  token for an online access key or file lock (which the reader then opens the file with), or lists the tokens it has
+  issued. They need the owner key, and they **print** the token — its whole purpose. `keygen --unlock-token` and
+  `keygen --file-unlock-token` mint the tokens an online grant or lock names when a file is created.
+- `rotate-key` re-encrypts a key- or password-protected file with a **new secret you supply** (the old one no longer
+  opens it). `rotate-owner-key` gives a shared file a **new owner key** and a fresh access key for every grant, and
+  prints them to give out again; the old owner key and the old access keys no longer open the new version. Both are
+  how you respond to a leaked key.
 
 ## 26. Publisher signatures: who published a file
 
@@ -7778,6 +7952,24 @@ done = jazmin.append("people.jzm",
   An append keeps the file's secrets, so it cannot take access back: a grant that opens less than the old one, expires
   earlier or has another unlock token is refused. `jazmin.update` narrows grants, revokes keys and replaces tokens.
 
+**The versions a file keeps** (since version 0.7.0). Every append leaves the earlier versions' bytes in place, so
+the file holds its history (spec 11.3, section 17.8). `note=` on `jazmin.write`, `jazmin.append` and `jazmin.compact`
+labels the version being written. `reader.versions()` lists them newest first — each a dict with `version` (0 is the
+full write, *k* the file after *k* appends), `written_at` (a timezone-aware `datetime`), `note` (or `None`) and
+`rows` (each table's live row count). `jazmin.open(path, as_of=k)` opens the file as it was at version *k*:
+
+```python
+jazmin.write("sales.jzm", columns=cols, rows=q1, note="Q1")
+jazmin.append("sales.jzm", insert=q2, note="Q2 added")
+with jazmin.open("sales.jzm") as reader:
+    for v in reader.versions():                 # newest first
+        print(v["version"], v["note"], sum(t["rows"] for t in v["rows"]))
+q1_only = jazmin.open("sales.jzm", as_of=0)      # the file before Q2 was appended
+```
+
+A version past the newest, or a negative one, is a `JazminValidationError`. A shared file's `versions()` needs the
+owner key. Files written before versions (format 1.0–1.7.x) still list their appends, found by scanning.
+
 ### 27.10 Change files
 
 Since version 0.3.0. A document whose package has `edit` (section 27.7) takes changes to its rows as change
@@ -8086,6 +8278,18 @@ jazmin_secrets_get(made, "ownerKey", &secret, &error);                /* and "ac
   had (`previous`), the new key's id, and the grant's label and expiry. `jazmin_secrets_get` reads one by name.
 - That set is the only record of the new keys: read them before you free it.
 
+**The versions a file keeps** (spec 11.3, section 17.8). `jazmin_versions(reader, &buffer, &error)` gives the
+file's versions as a JSON array, newest first — each `{"version", "writtenAt", "note", "rows": [{"table", "rows"}]}`,
+where `version` 0 is the full write and *k* the file after *k* appends, and `rows` is each table's live row count.
+Open an earlier version by passing `{"asOf": k}` as the `options_json` of `jazmin_open_path` / `jazmin_open_memory`;
+a version past the newest is refused. A `"note"` option on `jazmin_create`, `jazmin_append` and the compacting
+`jazmin_update` labels the version being written. For a shared file, `jazmin_versions` needs the owner key.
+
+```c
+jazmin_versions(reader, &versions, &error);                /* [{"version":1,"writtenAt":"...","note":"Q2","rows":[...]}, ...] */
+jazmin_open_path("sales.jzm", NULL, NULL, NULL, "{\"asOf\": 0}", &before, &error);   /* the file before the last append */
+```
+
 ## 29. Java: reading and writing
 
 The repository has a Java library, [java/](../java/README.md), that reads and writes JAZMIN files by calling the C
@@ -8358,6 +8562,26 @@ CompactResult done = Jazmin.compact(path, new CompactOptions().key(ownerKey).com
 
 A runnable tour of the key service is [java/examples/KeyService.java](../java/examples/KeyService.java).
 
+**The versions a file keeps** (spec 11.3). `reader.versions()` gives a `List<Version>`, newest first: each `Version`
+has `version()` (0 is the full write, *k* the file after *k* appends), `writtenAt()` (an `Instant`), `note()` (null
+when none) and `rows()` — one `Version.TableRows` per table with its `table()` name and live `rows()` count. Open the
+file as it was at an earlier version with `OpenOptions.asOf(k)`, and label the version you write with `note(...)` on
+the create, append or compact options:
+
+```java
+try (JazminReader reader = Jazmin.open(path)) {
+    for (Version v : reader.versions()) {                         // newest first
+        System.out.println(v.version() + " " + v.note() + " " + v.rows());
+    }
+}
+try (JazminReader q1 = Jazmin.open("sales.jzm", new OpenOptions().asOf(0))) { /* the file before Q2 was appended */ }
+
+Jazmin.append(path, new AppendOptions().note("Q2 sales")).rows(arrow).finish();
+```
+
+A version past the newest, or a negative one, is a validation error (`JazminException`). The chain never crosses a
+compaction, which collapses the history to one version. A shared file's `versions()` needs the owner key.
+
 ## 30. Go: reading
 
 The repository has a Go module, [go/](../go/README.md), that reads JAZMIN files by calling the C library of section 28.
@@ -8424,6 +8648,10 @@ page, _ := reader.ReadFile("index.html", 0, jazmin.ReadWhole) // a stored file (
 - **`reader.Describe()`** returns the file's typed description (tables, columns, metadata, encryption). For the other
   views, `reader.DescribeJSON(what)` gives the raw JSON of `"file"`, `"files"`, `"locks"`, `"masked"`, `"access"`,
   `"package"` or `"shapes"` — the same JSON every binding returns.
+- **`reader.Versions()`** lists the file's versions (spec 11.3), newest first, as `[]jazmin.FileVersion`: each with its
+  number (0 is the full write, *k* the file after *k* appends), `WrittenAt`, `Note` (nil when none) and `Rows` (each
+  table's live row count). Open the file as it was at an earlier version with `jazmin.WithAsOf(k)`; a version past the
+  newest is `ErrValidation`. `reader.VersionsJSON()` gives the raw JSON.
 - **`reader.Unlock(lock, password, unlockToken)`** opens a lock for as long as the reader is open; its stored files can
   then be read and its masked columns become columns of their tables. Pass `""` for a password or token that does not
   apply.
@@ -8583,6 +8811,9 @@ jazmin::buffer page = reader.read_file("index.html", 0);         // a stored fil
 - **`describe_json(what)`** returns the raw JSON of `"file"`, `"files"`, `"locks"`, `"masked"`, `"access"`, `"package"`
   or `"shapes"` — the same JSON every binding returns. `unlock`, `verify`, `read_file`/`open_file`, `changed` and
   `refresh` are the rest of the reading surface, each as the C interface documents it.
+- **`versions_json()`** returns the file's versions (spec 11.3) as raw JSON, newest first — each with its number
+  (0 the full write, *k* after *k* appends), `writtenAt`, `note` (null when none) and each table's live `rows`. Open
+  the file as of an earlier version with `open_options().as_of(k)`; a version past the newest is a validation error.
 - **Keys, passwords and unlock tokens go in options**, never in JSON: `open_options().key(secret).password(secret).unlock_token(secret)`,
   and `now(ms)` / `no_access_state()` for the C interface's open options. A `jazmin::secret` holds the text.
 - **Errors are C++ exceptions by default** — a class per C status (`jazmin::format_error`, `key_error`,
@@ -8733,6 +8964,10 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
 - **`reader.describe(_:)`** returns the file's JSON for `.file` (the default), `.files`, `.locks`, `.masked`,
   `.access`, `.package` or `.shapes` — the same JSON every binding returns. **`reader.shapeSchema(_:)`** gives the JSON
   Schema for a shape's export, and **`reader.verify()`** checks the whole file and reports what it found as JSON.
+- **`reader.versions()`** lists the file's versions (spec 11.3), newest first, as `[JazminVersion]`: each with its
+  `version` number (0 is the full write, *k* the file after *k* appends), `writtenAt`, `note` (nil when none) and
+  `rows` (each table's live count). Open the file as it was at an earlier version with `OpenOptions(asOf:)`; a version
+  past the newest is a `.validation` error. `reader.versionsJSON()` gives the raw JSON.
 - **Keys, passwords and unlock tokens go in `OpenOptions`** (`key`, `password`, `unlockToken`), never in JSON; `now` and
   `accessState` are the open-time options. Open from a path (`init(path:options:)`) or from bytes
   (`init(data:options:)`).

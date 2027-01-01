@@ -22,19 +22,24 @@ public struct OpenOptions: Sendable {
     /// The time an expiring key is checked against. The clock when nil.
     public var now: Date?
     public var accessState: AccessState
+    /// Open the file as of an earlier version (spec 11.3): 0 is the full write, *k* the file after *k* appends (see
+    /// `JazminReader.versions()`). nil opens the newest version; a version past the newest is a validation error.
+    public var asOf: UInt64?
 
     public init(
         key: String? = nil,
         password: String? = nil,
         unlockToken: String? = nil,
         now: Date? = nil,
-        accessState: AccessState = .default
+        accessState: AccessState = .default,
+        asOf: UInt64? = nil
     ) {
         self.key = key
         self.password = password
         self.unlockToken = unlockToken
         self.now = now
         self.accessState = accessState
+        self.asOf = asOf
     }
 
     /// The `options_json` for `jazmin_open_*`, or nil when there is nothing to send (pass NULL). Carries only `now`
@@ -48,6 +53,9 @@ public struct OpenOptions: Sendable {
         case .default: break
         case .none: object["accessState"] = false
         case .folder(let path): object["accessState"] = path
+        }
+        if let asOf {
+            object["asOf"] = asOf
         }
         guard !object.isEmpty else { return nil }
         let data = try JSONSerialization.data(withJSONObject: object)

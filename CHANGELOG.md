@@ -7,6 +7,71 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Fuzzing for the core reader.** A cargo-fuzz harness (`rust/jazmin/fuzz`) with two libFuzzer targets: `decode`
+  (opening arbitrary bytes and running every read never panics, hangs or aborts — a malformed file is a clean error,
+  never a crash) and `roundtrip` (a file the library writes reads back exactly as written). It is a standalone package
+  kept out of the `rust/` workspace, so an ordinary build never needs a nightly toolchain or libFuzzer. A portable,
+  stable-Rust floor under it (`rust/jazmin/tests/fuzz_smoke.rs`) runs in the normal test suite on every platform: it
+  reads every fixture, runs a bounded, time-boxed campaign of random fixture mutations, and checks the write→read
+  roundtrip over random rows. No crash was found (200 000 mutated inputs, every published and damaged fixture).
+- **First-class file versions (`#305` item 3, `#675`, work in progress — Rust core, JavaScript, .NET, C, Python and Java).** An append-only file already
+  holds its history (every append leaves the earlier versions' bytes in place), so the core now surfaces it. The
+  reader lists the versions newest first — `Reader::versions()` → each version's number (0 is the full write, *k*
+  after *k* appends), when it was written, its optional note and each table's live row count — and opens the file
+  **as of** an earlier version with `OpenOptions::as_of`, seeing only what that version held. The writer records the
+  version chain: a new optional `Header` field `previous` (the previous version's trailer offset) lets the reader
+  walk the versions in O(versions), and an optional `note` labels a version (on `create`, `append` or `compact`); a
+  compaction collapses the history to one version. The format change is **additive and needs no version bump** (two
+  optional, ignorable catalog fields, spec §11.3 / §12): old readers ignore them and still read new files, and new
+  readers enumerate every file written so far (1.0 … 1.7.x) by the backward trailer scan — the released
+  `*-appended.jzm` fixtures prove it. **No crypto change.** The JavaScript library (`reader.versions()`, the `asOf`
+  open option, and a `note` on `write`/`append`/`compact`) and the .NET library (`reader.Versions()`,
+  `JazminReadOptions.AsOf`, `Note`) now match the core, with the first cross-language fixtures — `js-versioned.jzm`
+  and `dotnet-versioned.jzm`, each read by all three implementations against `spec/fixtures/versioned-expected.json`.
+  The C binding (`jazmin_versions`, the `"asOf"` open option, and a `"note"` write option — its JSON built in the
+  core so the binding and the command-line tool agree) and the Python binding (`reader.versions()`,
+  `jazmin.open(..., as_of=k)`, and a `note=` on `write`/`append`/`compact`) now match them too. The Java library
+  (`reader.versions()` → `List<Version>`, the `OpenOptions.asOf(k)` open option, and a `note` on the create, append
+  and compact options) now matches them as well, reading the same cross-language fixtures; this also taught the C
+  binding's `jazmin_compact` the `"note"` option (the core already wrote a compaction's note, as JavaScript and .NET
+  already set it), so a compaction's note now works through the C interface too. The command-line tool now has a
+  `jazmin versions` command and an `--as-of N` option on its read commands (`inspect`, `schema`, `query`, `get`,
+  `count`, `versions`), printing the same JSON the libraries give. The Go module now has versions too
+  (`reader.Versions()` → `[]FileVersion`, the `WithAsOf(k)` open option, and the `"asOf"` open option its `WithOpenOptions`
+  already carried), reading the same cross-language fixtures. The Swift package has versions too
+  (`reader.versions()` → `[JazminVersion]`, `reader.versionsJSON()`, and the `OpenOptions.asOf` open option). The C++
+  header-only wrapper has versions too (`reader.versions_json()` and `open_options::as_of(k)`). **Every language now
+  has file versions,** proven by a new `versions` conformance level (`spec/conformance/cases/versions`) that all ten
+  runners pass. Design: `docs/design/versions.md`.
+- **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
+  `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
+  the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is
+  `inspect`, `schema`, `query` (rows as JSON lines, JSON or CSV, **or an export shape run to JSON or XML** with
+  `--shape NAME` / `--shape-file FILE`), `get` (**one row by its position**), `count`, `verify`, `check` and `keygen`;
+  the write surface is
+  now `create` (import JSON / JSON Lines / CSV / XML with `--from`, or a full write spec with `--spec`: columns, rows,
+  several tables, metadata, indexes, stored files, and for a shared file its access, grants, column groups, masks and
+  locks), `append`, `compact` and `convert` (between a data file and a `.jzm`, by the extensions). The management
+  surface is `update` (delete rows by a filter, set or clear masks, grant or revoke access keys, add or change locks,
+  and set the document's edit settings) and the change-file flow `write-changes` (a reader's key proposes changes) /
+  `apply-changes` (the owner applies them, with `--dry-run`); stored files are `put-file` / `get-file` (streamed) /
+  `list-files`; the owner's key service is `issue-unlock-token` / `list-unlock-tokens` and `issue-file-unlock-token` /
+  `list-file-unlock-tokens` for online keys and locks; and key rotation is `rotate-key` (a new key or password you
+  supply) and `rotate-owner-key` (a new owner key and a fresh access key for each grant). `keygen` also mints the
+  unlock tokens an online grant or lock needs (`--unlock-token`, `--file-unlock-token`). All print JSON on stdout
+  (`keygen` and the issue/rotate-owner commands print the new secret, their whole purpose). Secrets (key, password,
+  unlock token, access key, the new keys) are taken from a file, an environment variable or stdin, **never** from an
+  argument, and a shared file's grant keys, lock passwords and revoked keys never hold their value in a spec either —
+  each names an environment variable (`{"env":"NAME"}`) or a file (`{"file":"PATH"}`). The exit code is the kind of
+  failure (the C statuses, and `64` for a usage error); `create` is atomic (a refused write leaves no file). The tool
+  is a writer in the conformance suite's `write` **and `sequences`** levels — it writes every case (the sequences ones
+  step by step: append, update, the change-file flow, and the writer lock a `hold`/`release` makes beside the file) and
+  the JavaScript and .NET libraries read every file back (the CI job "Core writes, JavaScript and .NET read"). This
+  completes the tool's surface over the core: the only read-side command the design lists that the tool does not carry
+  is `schema --as cs|ts` code generation, which **stays the JavaScript CLI** (the owner's decision, J-8) because the
+  core has no code generator; `explain` and `advise` are likewise left out until the core offers a query plan and index
+  advice. See `docs/USER-GUIDE.md` §25.2 and the design in `docs/design/cli.md`. **No format change** (the key rotation
+  and unlock-token commands drive the core's existing, already-reviewed crypto; no crypto behaviour changes).
 - **C and C++: the C library given out as a per-system archive (`#572`, step 1, work in progress).** The JAZMIN C
   library (`rust/jazmin-c`) is now packaged for release on its own — the first time the C interface is given out
   (`docs/design/c-header.md`, decision 5). A workflow (`.github/workflows/c-package.yml`) builds the library, shared and

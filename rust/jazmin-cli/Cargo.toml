@@ -1,0 +1,17 @@
+[package]
+name = "jazmin-cli"
+version = "0.1.0"
+edition = "2021"
+description = "The JAZMIN command-line tool: drives every JAZMIN operation from a shell or an agent, over the Rust core."
+license = "MIT"
+publish = false # built from the repository; the owner releases the per-platform binaries.
+
+# The binary is `jazmin`: the full-functionality tool (docs/design/cli.md, #670).
+[[bin]]
+name = "jazmin"
+path = "src/main.rs"
+
+# The core is all it needs: no argument-parsing or JSON crate, to keep the surface (and the CVE target) small, as the
+# core and C crates do (docs/design/more-languages.md, decision 5).
+[dependencies]
+jazmin = { path = "../jazmin" }

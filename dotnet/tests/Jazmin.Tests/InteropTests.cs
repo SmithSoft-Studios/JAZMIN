@@ -1029,6 +1029,35 @@ public class InteropTests
         else AssertMatchesDataset(file, OutDir);
     }
 
+    /// <summary>
+    /// A versioned file (spec 11.3) for the JavaScript and Rust tests: a full write and two appends, each version with
+    /// its own note. Must match js/scripts/make-versioned-fixtures.mjs byte-for-row so every implementation's versions()
+    /// and as-of agree. Written to OutDir; committed as spec/fixtures/dotnet-versioned.jzm when JAZMIN_WRITE_FIXTURES=1.
+    /// </summary>
+    [Fact]
+    public void WritesVersionedFileForOthers()
+    {
+        var columns = new JazminColumn[]
+        {
+            new("id", JazminType.Int) { Nullable = false, Indexes = [JazminIndexKind.Sorted] },
+            new("country", JazminType.String),
+        };
+        Dictionary<string, object?> Row(long id, string country) => new() { ["id"] = id, ["country"] = country };
+        var path = Path.Combine(OutDir, "dotnet-versioned.jzm");
+        using (var writer = JazminWriter.Create(path, columns, new JazminWriteOptions { Note = "first write" }))
+        {
+            writer.WriteRow(Row(1, "ZA"));
+            writer.WriteRow(Row(2, "NG"));
+            writer.WriteRow(Row(3, "ZA"));
+        }
+        JazminFile.Append(path, new JazminAppend { Insert = [Row(4, "KE"), Row(5, "ZA")], Note = "added east africa" });
+        JazminFile.Append(path, new JazminAppend { Insert = [Row(6, "NA")], Delete = JazminFilter.Eq("id", 1), Note = "added NA, dropped 1" });
+
+        using var reader = JazminReader.Open(path);
+        Assert.Equal(new[] { 2, 1, 0 }, reader.Versions().Select(v => v.Version).ToArray());
+        Assert.Equal(new[] { "added NA, dropped 1", "added east africa", "first write" }, reader.Versions().Select(v => v.Note).ToArray());
+    }
+
     // ---- several tables (D-3), mirrored from js/test/fixture-helpers.js ----------------------------------
 
     private static readonly JazminColumn[] CountryColumns =

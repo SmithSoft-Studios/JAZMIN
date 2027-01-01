@@ -116,6 +116,8 @@ public sealed class ConformanceTests
         if (Resolve(given?["unlockToken"]) is { } token) options.UnlockToken = (string)token!;
         // The time the reader takes as the current time (spec 7.7).
         if (given?["now"] is { } now) options.Now = DateTimeOffset.Parse((string)now!, System.Globalization.CultureInfo.InvariantCulture);
+        // Open the file as of an earlier version (spec 11.3).
+        if (given?["asOf"] is { } asOf) options.AsOf = (int)(long)asOf!;
         // A key that expires keeps a record of when it was last used (spec 7.7). The suite reads files only: it keeps none.
         options.CheckClockRollback = false;
         return options;
@@ -224,6 +226,18 @@ public sealed class ConformanceTests
             case "count": return new JsonObject { ["count"] = reader.Count(Filter(action)) };
             case "get": return new JsonObject { ["row"] = RowOf(columns, reader.Get((long)action["row"]!)) };
             case "verify": return new JsonObject { ["verify"] = new JsonObject { ["checkedBy"] = reader.Verify().CheckedBy } };
+            case "versions":
+                // The versions a file holds (spec 11.3), newest first. WrittenAt is left out: it differs per fixture
+                // and is a number in JavaScript but a time here, so the cases compare only version, note and rows.
+                return new JsonObject
+                {
+                    ["versions"] = new JsonArray(reader.Versions().Select(v => (JsonNode)new JsonObject
+                    {
+                        ["version"] = v.Version,
+                        ["note"] = v.Note,
+                        ["rows"] = new JsonArray(v.Rows.Select(t => (JsonNode)new JsonObject { ["table"] = t.Table, ["rows"] = t.Rows }).ToArray()),
+                    }).ToArray()),
+                };
             case "files":
                 return new JsonObject
                 {

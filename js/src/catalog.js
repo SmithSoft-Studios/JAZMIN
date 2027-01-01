@@ -224,13 +224,16 @@ export function encodeHeader(h) {
     w.message(10, (aw) => aw.message(1, writeRef(h.access.ownerDirectory)).message(2, writeRef(h.access.ownerCatalog)), true);
   }
   for (const d of h.deltas ?? []) w.message(11, writeRef(d), true);
+  // The version chain (spec 11.3): the previous version's trailer offset, and this version's note.
+  if (h.previous) w.uint(12, h.previous);
+  if (h.note) w.string(13, h.note);
   return w.toBuffer();
 }
 
 export function decodeHeader(buf) {
   const h = {
     readerFeatures: [], writerFeatures: [], created: 0, modified: 0, appendCount: 0, metadata: '', tables: [],
-    keyring: null, files: null, access: null, deltas: [],
+    keyring: null, files: null, access: null, deltas: [], previous: 0, note: '',
   };
   readMessage(buf, (f, v) => {
     switch (f) {
@@ -279,6 +282,8 @@ export function decodeHeader(buf) {
         break;
       }
       case 11: h.deltas.push(readRef(v)); break;
+      case 12: h.previous = num(v); break;
+      case 13: h.note = text(v); break;
       default: break;
     }
   });

@@ -33,6 +33,9 @@ public sealed class JazminUpdate
     /// <summary>Merged into the existing metadata.</summary>
     public JsonObject? Metadata { get; set; }
 
+    /// <summary>A note for the new version, shown by <see cref="JazminReader.Versions"/> (spec 11.3). Compact collapses history to one version.</summary>
+    public string? Note { get; set; }
+
     /// <summary>Access-controlled files: grants to add (replacing any existing grant for the same key).</summary>
     public List<JazminGrant> Grant { get; set; } = new();
 
@@ -279,6 +282,9 @@ public sealed class JazminAppend
     public IReadOnlyList<JazminColumn>? Columns { get; set; }
 
     public JsonObject? Metadata { get; set; }
+
+    /// <summary>A note for this version, shown by <see cref="JazminReader.Versions"/> (spec 11.3). This append's note only.</summary>
+    public string? Note { get; set; }
 
     /// <summary>Access-controlled files: grants to add. Revoking needs <see cref="JazminFile.Compact(string, JazminKey, string, DateTimeOffset?)"/> or Update.</summary>
     public List<JazminGrant> Grant { get; set; } = new();
@@ -584,6 +590,7 @@ public static partial class JazminFile
                 Password = update.Password,
                 KdfIterations = reader.KdfIterations ?? FormatConstants.DefaultKdfIterations,
                 Metadata = MergeMetadata(reader.Metadata, update.Metadata),
+                Note = update.Note, // compact() collapses the file to one version; this note is that version's (spec 11.3)
                 Sort = main?.Target,
                 Codec = update.Codec,
                 CompressionLevel = update.CompressionLevel,
@@ -1396,6 +1403,7 @@ public static partial class JazminFile
                 Grown = columns.Where((c, i) => !ReferenceEquals(c, shape.Columns[i])).Select(c => c.Name).ToHashSet(StringComparer.Ordinal),
                 Key = append.Key,
                 Metadata = MergeMetadata(metadata, append.Metadata),
+                Note = append.Note, // this version's note (spec 11.3); belongs to this append only
                 Sort = sortedBy,
                 Codec = append.Codec,
                 CompressionLevel = append.CompressionLevel,

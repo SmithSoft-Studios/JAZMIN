@@ -681,6 +681,9 @@ jazmin::reader open_fixture(const fs::path& path, const json& open, bool from_me
     if (open.contains("now")) {
         options.now(parse_moment(open.at("now").get<std::string>()));
     }
+    if (open.contains("asOf")) {  // open the file as of an earlier version (spec 11.3)
+        options.as_of(open.at("asOf").get<std::uint64_t>());
+    }
     if (from_memory) {
         held = read_bytes(path);
         return jazmin::open(held.data(), held.size(), options);
@@ -1002,6 +1005,16 @@ json perform(const json& test_case, const fs::path& path, bool from_memory) {
     if (op == "verify") {
         json verification = json::parse(reader.verify());
         result["verify"] = {{"checkedBy", verification.at("checkedBy")}};
+        return result;
+    }
+    if (op == "versions") {
+        // The versions a file holds (spec 11.3), newest first. writtenAt is left out: it differs per fixture and is a
+        // number in JavaScript but a string here, so the cases compare only version, note and rows.
+        json versions = json::array();
+        for (const json& v : json::parse(reader.versions_json())) {
+            versions.push_back({{"version", v.at("version")}, {"note", v.at("note")}, {"rows", v.at("rows")}});
+        }
+        result["versions"] = versions;
         return result;
     }
     if (op == "locks" || op == "shapes" || op == "package") {
@@ -2635,7 +2648,7 @@ int main(int argc, char** argv) {
     }
     if (levels.empty()) {
         // every reading level of the suite
-        levels = {"plain", "query", "encrypted", "shared", "merged", "files", "signed"};
+        levels = {"plain", "query", "encrypted", "shared", "merged", "files", "signed", "versions"};
     }
 
     int failures = 0;

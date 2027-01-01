@@ -38,6 +38,8 @@ mod crypto;
 mod csv;
 mod decimal;
 mod der;
+/// Building what a file holds as JSON, shared by the C bindings and the command-line tool.
+pub mod describe;
 mod error;
 mod export;
 mod files;
@@ -96,7 +98,7 @@ pub use publisher::{
     verify_publisher, verify_publisher_source, verify_publisher_trusting, PublisherIdentity, PublisherOptions, PublisherResult, PublisherStatus, StatusAnswer,
     StoredStatus,
 };
-pub use reader::{ArrowCursor, CheckedBy, Cursor, FileBlocks, Index, OpenOptions, Query, Reader, Rows, Table, Verified};
+pub use reader::{ArrowCursor, CheckedBy, Cursor, FileBlocks, Index, OpenOptions, Query, Reader, Rows, Table, Verified, Version};
 pub use reader_cache::{JazminReaderCache, Lease};
 pub use replace::Beside;
 pub use shape::ShapeOptions;

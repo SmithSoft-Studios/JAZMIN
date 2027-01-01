@@ -1,4 +1,5 @@
 import CJazmin
+import Foundation
 
 /// What a `describe(_:)` call asks the file about.
 public enum DescribeWhat: String, Sendable {
@@ -83,6 +84,29 @@ public final class JazminReader {
         let status = jazmin_describe(reader, what.rawValue, &buffer, &error)
         guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
         return takeString(&buffer)
+    }
+
+    /// The file's versions (spec 11.3), newest first, as JSON text — the same JSON every binding returns. Programs
+    /// that want typed values use `versions()`.
+    public func versionsJSON() throws -> String {
+        let reader = try live()
+        var buffer = jazmin_buffer()
+        var error: OpaquePointer?
+        let status = jazmin_versions(reader, &buffer, &error)
+        guard status == Int32(JAZMIN_OK) else { throw JazminError.take(status: status, error: error) }
+        return takeString(&buffer)
+    }
+
+    /// The file's versions (spec 11.3), newest first: each with its number (0 is the full write, *k* the file after
+    /// *k* appends), when it was written, its note (nil when none) and each table's live row count. Open the file as
+    /// it was at an earlier version with `OpenOptions.asOf`. An access-controlled file needs the owner key.
+    public func versions() throws -> [JazminVersion] {
+        let json = try versionsJSON()
+        do {
+            return try JSONDecoder().decode([JazminVersion].self, from: Data(json.utf8))
+        } catch {
+            throw JazminError(kind: .internal, message: "the versions list was not valid JSON: \(error)")
+        }
     }
 
     /// How many rows a filter selects; every row with nil `filter`. `filter` is JAZMIN's filter language as JSON text.

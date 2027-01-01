@@ -1,0 +1,12 @@
+{
+  "level": "versions",
+  "about": "Files with a version chain (spec 11.3): three versions, each with a note, newest first; and opening the file as of an earlier version. writtenAt is a real time that differs per fixture, so the cases compare only each version's number, note and live row count.",
+  "cases": [
+    {"id":"versions/history/list","spec":["11.3"],"files":["js-versioned.jzm","dotnet-versioned.jzm"],"do":{"op":"versions"},"expect":{"versions":[{"version":2,"note":"added NA, dropped 1","rows":[{"table":"","rows":5}]},{"version":1,"note":"added east africa","rows":[{"table":"","rows":5}]},{"version":0,"note":"first write","rows":[{"table":"","rows":3}]}]}},
+    {"id":"versions/history/as-of-the-first-version-count","spec":["11.3"],"files":["js-versioned.jzm","dotnet-versioned.jzm"],"open":{"asOf":0},"do":{"op":"count"},"expect":{"count":3}},
+    {"id":"versions/history/as-of-the-first-version-rows","spec":["11.3"],"files":["js-versioned.jzm","dotnet-versioned.jzm"],"open":{"asOf":0},"do":{"op":"rows","select":["id"]},"expect":{"rows":[{"id":"1"},{"id":"2"},{"id":"3"}]}},
+    {"id":"versions/history/as-of-the-middle-version-count","spec":["11.3"],"files":["js-versioned.jzm","dotnet-versioned.jzm"],"open":{"asOf":1},"do":{"op":"count"},"expect":{"count":5}},
+    {"id":"versions/history/as-of-the-newest-version-count","spec":["11.3"],"files":["js-versioned.jzm","dotnet-versioned.jzm"],"open":{"asOf":2},"do":{"op":"count"},"expect":{"count":5}},
+    {"id":"versions/history/as-of-past-the-newest","spec":["11.3"],"files":["js-versioned.jzm","dotnet-versioned.jzm"],"open":{"asOf":9},"do":{"op":"count"},"expect":{"error":"validation"}}
+  ]
+}

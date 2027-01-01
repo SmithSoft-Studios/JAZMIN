@@ -815,6 +815,83 @@ static void enriched_files(void) {
     remove(out);
 }
 
+/* Versions (spec 11.3): the cross-library fixtures js-versioned.jzm and dotnet-versioned.jzm enumerate newest-first
+ * through jazmin_versions, with their notes and live row counts, and open "asOf" an earlier version (interop); and a
+ * file authored here with a note, then appended to with another note, reports both newest first. */
+static void versions(void) {
+    const char *fixtures[2];
+    const char *out = "versioned-by-every-function.jzm";
+    const char *options = "{\"columns\": [{\"name\": \"id\", \"type\": \"int\", \"nullable\": false}], \"note\": \"first\"}";
+    jazmin_writer *writer = NULL;
+    jazmin_reader *reader = NULL;
+    jazmin_buffer buffer = {NULL, 0, NULL};
+    jazmin_error *error = NULL;
+    const char *text;
+    uint64_t count = 0;
+    int i;
+
+    /* (a) The cross-library fixtures carry three versions (v0 "first write", +east-africa, +NA-dropped-1): newest
+     * first, with their notes and live row counts (5, 5, 3); and each opens "asOf" version 0 with its three rows. */
+    fixtures[0] = "js-versioned.jzm";
+    fixtures[1] = "dotnet-versioned.jzm";
+    for (i = 0; i < 2; i++) {
+        reader = NULL;
+        CHECK(GOOD(jazmin_open_path(fixture(fixtures[i]), NULL, NULL, NULL, NULL, &reader, &error)));
+        if (GOOD(jazmin_versions(reader, &buffer, &error))) {
+            text = buffer.data == NULL ? "" : (const char *)buffer.data;
+            CHECK(strstr(text, "\"version\":0,\"writtenAt\":") != NULL);
+            CHECK(strstr(text, "\"note\":\"first write\"") != NULL);
+            CHECK(strstr(text, "\"note\":\"added east africa\"") != NULL);
+            CHECK(strstr(text, "\"note\":\"added NA, dropped 1\"") != NULL);
+            /* Newest first: version 2 comes before version 0 in the array. */
+            CHECK(strstr(text, "\"version\":2,") != NULL && strstr(text, "\"version\":2,") < strstr(text, "\"version\":0,"));
+            jazmin_buffer_free(&buffer);
+        }
+        jazmin_reader_free(reader);
+        reader = NULL;
+        CHECK(GOOD(jazmin_open_path(fixture(fixtures[i]), NULL, NULL, NULL, "{\"asOf\": 0}", &reader, &error)));
+        CHECK(GOOD(jazmin_count(reader, NULL, NULL, &count, &error)) && count == 3);
+        jazmin_reader_free(reader);
+    }
+
+    /* (b) Two rows written here with a note, one more appended with another note: both versions, newest first. */
+    CHECK(GOOD(jazmin_create(out, NULL, NULL, NULL, options, &writer, &error)));
+    CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", NULL, (const uint8_t *)"[{\"id\":1},{\"id\":2}]", 19, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    jazmin_writer_free(writer);
+    writer = NULL;
+    CHECK(GOOD(jazmin_append(out, NULL, NULL, NULL, "{\"note\": \"second\"}", &writer, &error)));
+    CHECK(GOOD(jazmin_writer_json(writer, NULL, "insert", NULL, (const uint8_t *)"[{\"id\":3}]", 10, &error)));
+    CHECK(GOOD(jazmin_writer_finish(writer, &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    jazmin_writer_free(writer);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, &error)));
+    if (GOOD(jazmin_versions(reader, &buffer, &error))) {
+        text = buffer.data == NULL ? "" : (const char *)buffer.data;
+        CHECK(strstr(text, "\"version\":1,") != NULL && strstr(text, "\"note\":\"second\"") != NULL);
+        CHECK(strstr(text, "\"version\":0,") != NULL && strstr(text, "\"note\":\"first\"") != NULL);
+        CHECK(strstr(text, "\"rows\":3") != NULL && strstr(text, "\"rows\":2") != NULL);
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_reader_free(reader);
+
+    /* (c) A compaction collapses the history to one version, and a note labels the new version 0 (spec 11.3). */
+    CHECK(GOOD(jazmin_compact(out, NULL, NULL, "{\"note\": \"compacted\"}", &buffer, &error)));
+    jazmin_buffer_free(&buffer);
+    reader = NULL;
+    CHECK(GOOD(jazmin_open_path(out, NULL, NULL, NULL, NULL, &reader, &error)));
+    if (GOOD(jazmin_versions(reader, &buffer, &error))) {
+        text = buffer.data == NULL ? "" : (const char *)buffer.data;
+        CHECK(strstr(text, "\"version\":0,") != NULL && strstr(text, "\"note\":\"compacted\"") != NULL);
+        CHECK(strstr(text, "\"version\":1,") == NULL && strstr(text, "\"note\":\"second\"") == NULL);
+        jazmin_buffer_free(&buffer);
+    }
+    jazmin_reader_free(reader);
+    remove(out);
+}
+
 /* Transactions (docs/design/transactions.md): several calls collected in memory and written by commit as one append.
  * Every new function is used: begin_append, the four row inputs (Arrow, JSON, CSV, XML), delete, commit, rollback and
  * free. The batch inserts through each input and deletes a pre-existing row; then a clash, a rollback, and spent
@@ -969,6 +1046,7 @@ int main(int count, char **arguments) {
     csv();
     new_keys();
     enriched_files();
+    versions();
     transactions();
     errors();
     printf(failures == 0 ? "every function works, version %s\n" : "there are failures, version %s\n", jazmin_version());

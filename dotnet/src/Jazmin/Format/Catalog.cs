@@ -112,6 +112,8 @@ internal sealed class HeaderDef
     public FilesInfo? Files { get; set; }
     public AccessRefs? Access { get; set; }
     public List<SectionRef> Deltas { get; set; } = new();
+    public ulong Previous { get; set; } // the previous version's trailer offset, set on an append (spec 11.3); 0 on v0
+    public string Note { get; set; } = ""; // this version's note (spec 11.3)
 }
 
 internal sealed class ChunkEntry
@@ -471,6 +473,9 @@ internal static class Catalog
         }
         if (h.Access is { } access) w.Message(10, aw => aw.Message(1, WriteRef(access.OwnerDirectory)).Message(2, WriteRef(access.OwnerCatalog)), true);
         foreach (var d in h.Deltas) w.Message(11, WriteRef(d), true);
+        // The version chain (spec 11.3): the previous version's trailer offset, and this version's note.
+        if (h.Previous != 0) w.UInt(12, h.Previous);
+        if (h.Note.Length != 0) w.String(13, h.Note);
         return w.ToArray();
     }
 
@@ -548,6 +553,8 @@ internal static class Catalog
                     break;
                 }
                 case 11: h.Deltas.Add(ReadRef(r.Bytes())); break;
+                case 12: h.Previous = r.UInt64(); break;
+                case 13: h.Note = r.String(); break;
                 default: r.Skip(); break;
             }
         }

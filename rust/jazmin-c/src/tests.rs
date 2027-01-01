@@ -176,7 +176,7 @@ fn text_that_is_wrong_is_refused_by_name_and_never_repeated() {
     // A key put in the options by mistake: refused, and not repeated.
     refused(
         c"{\"key\":\"jzk1-secret\"}",
-        "options_json has no option 'key': the options are now, accessState",
+        "options_json has no option 'key': the options are now, accessState, asOf",
     );
     refused(c"{\"now\":\"today\"}", "options_json: now is not a whole number of milliseconds since 1970");
     refused(c"{\"now\":1.5}", "options_json: now is not a whole number of milliseconds since 1970");
@@ -1918,7 +1918,7 @@ fn an_update_is_refused_for_what_is_wrong_with_its_options_and_no_message_repeat
     for (options, message) in [
         (
             r#"{"table": "jzk1-secret"}"#,
-            r#"options_json has no option 'table': the options are tables, addTables, removeTables, renameTables, links, metadata, removeFiles, package, addShapes, removeShapes, grants, revoke, locks, removeLocks, codec, level, chunkRows, chunkBytes, compactIndexes"#,
+            r#"options_json has no option 'table': the options are tables, addTables, removeTables, renameTables, links, metadata, note, removeFiles, package, addShapes, removeShapes, grants, revoke, locks, removeLocks, codec, level, chunkRows, chunkBytes, compactIndexes"#,
         ),
         (r#"[]"#, r#"options_json is not a JSON object"#),
         (r#"{"tables": ["jzk1-secret"]}"#, r#"tables is not an object of changes by table name"#),
@@ -3568,4 +3568,70 @@ fn a_secret_is_read_back_by_its_name_which_no_message_repeats() {
         refused(outcome(|e| jazmin_secrets_get(secrets, c"doctor".as_ptr(), null_mut(), e)), "out");
         jazmin_secrets_free(secrets);
     }
+}
+
+/// What `jazmin_versions` gives, as a string.
+fn versions_text(reader: *const jazmin_reader) -> Result<String, (jazmin_status, String)> {
+    bytes_of(|out, error| unsafe { jazmin_versions(reader, out, error) }).map(|b| String::from_utf8(b).unwrap())
+}
+
+#[test]
+fn versions_enumerate_newest_first_and_open_as_of() {
+    // The cross-library fixtures carry three versions (spec 11.3): v0 "first write" {1,2,3}, +"added east africa"
+    // {4,5}, +"added NA, dropped 1" ({6}, drop 1). Live row counts 5, 5, 3.
+    for name in ["js-versioned.jzm", "dotnet-versioned.jzm"] {
+        let reader = open_with(name, None, None).unwrap();
+        let json = versions_text(reader).unwrap();
+        assert!(json.contains(r#""note":"first write""#), "{json}");
+        assert!(json.contains(r#""note":"added east africa""#));
+        assert!(json.contains(r#""note":"added NA, dropped 1""#));
+        // Newest first: version 2 precedes version 0; and the oldest version reports its three live rows.
+        let (v2, v0) = (json.find(r#""version":2,"#).unwrap(), json.find(r#""version":0,"#).unwrap());
+        assert!(v2 < v0, "newest first: {json}");
+        assert!(json[v0..].contains(r#""rows":3}]"#), "oldest version has three live rows: {json}");
+        unsafe { jazmin_reader_free(reader) };
+
+        // Opening as of version 0 shows that version's three rows.
+        let as_of = CString::new(r#"{"asOf": 0}"#).unwrap();
+        let reader = open_with(name, None, Some(&as_of)).unwrap();
+        let mut count = 0u64;
+        let (status, _) = outcome(|e| unsafe { jazmin_count(reader, null(), null(), &mut count, e) });
+        assert_eq!((status, count), (JAZMIN_OK, 3));
+        unsafe { jazmin_reader_free(reader) };
+
+        // A version past the newest is refused, and no reader is opened.
+        let past = CString::new(r#"{"asOf": 9}"#).unwrap();
+        assert_eq!(open_with(name, None, Some(&past)).unwrap_err().0, JAZMIN_VALIDATION);
+    }
+}
+
+#[test]
+fn a_compaction_takes_its_own_version_note() {
+    // The core writes a compaction's note as the new version 0 (spec 11.3); jazmin_compact now carries that option, so
+    // a compaction's note works through the C interface, and the collapsed history leaves only that one version.
+    let folder = Folder::new("compact-note");
+    let path = folder.file("out.jzm");
+    let options = CString::new(r#"{"columns": [{"name": "id", "type": "int", "nullable": false}], "note": "first"}"#).unwrap();
+    let writer = create(&path, None, None, &options).unwrap();
+    let insert = b"[{\"id\":1},{\"id\":2}]";
+    ok(outcome(|e| unsafe {
+        jazmin_writer_json(writer, null(), c"insert".as_ptr(), null(), insert.as_ptr(), insert.len(), e)
+    }));
+    finish(writer).unwrap();
+    unsafe { jazmin_writer_free(writer) };
+
+    let compacted = CString::new(r#"{"note": "compacted"}"#).unwrap();
+    let done = bytes_of(|out, error| unsafe { jazmin_compact(path.as_ptr(), null(), null(), compacted.as_ptr(), out, error) });
+    assert!(done.is_ok(), "{done:?}");
+
+    let mut reader = null_mut();
+    let (status, _) = outcome(|e| unsafe { jazmin_open_path(path.as_ptr(), null(), null(), null(), null(), &mut reader, e) });
+    assert_eq!(status, JAZMIN_OK);
+    let json = versions_text(reader).unwrap();
+    assert!(
+        json.contains(r#""version":0,"#) && json.contains(r#""note":"compacted""#),
+        "compaction's note: {json}"
+    );
+    assert!(!json.contains(r#""version":1,"#), "history collapsed to one version: {json}");
+    unsafe { jazmin_reader_free(reader) };
 }

@@ -93,6 +93,12 @@ class Reader:
         """Each declared link checked against the rows this key sees: `name`, `from`, `to`, `rows`, `empty`,
         `missing`, `examples` (the first `limit` missing link values), `duplicate_targets`, `duplicate_examples` and
         `method` (`"merge"` or `"hash"`). Reads only the link columns."""
+    def versions(self) -> list[dict[str, Any]]:
+        """The file's versions, newest first (spec 11.3): each `{version, written_at, note, rows}` — `version`
+        (0 is the full write, *k* the file after *k* appends), `written_at` (a timezone-aware `datetime`), `note`
+        (the version's note, or `None`) and `rows` (a list of `{"table", "rows"}`, each table's live row count).
+        Open an earlier version with `jazmin.open(..., as_of=k)`. For an access-controlled file this needs the owner
+        key."""
     @property
     def encrypted(self) -> bool: ...
     @property
@@ -373,6 +379,7 @@ class Writer:
         columns: Optional[Iterable[_Column]] = None,
         *,
         metadata: Optional[dict[str, Any]] = None,
+        note: Optional[str] = None,
         chunk_rows: int = 4096,
         chunk_bytes: int = 1_048_576,
         codec: Literal["deflate", "none"] = "deflate",
@@ -448,6 +455,7 @@ def write(
     rows: Union[Iterable[_RowToWrite], _Table, dict[str, Union[Iterable[_RowToWrite], _Table]], None] = None,
     *,
     metadata: Optional[dict[str, Any]] = None,
+    note: Optional[str] = None,
     chunk_rows: int = 4096,
     chunk_bytes: int = 1_048_576,
     codec: Literal["deflate", "none"] = "deflate",
@@ -497,6 +505,7 @@ def append(
     delete: Optional[_Filter] = None,
     table: Optional[str] = None,
     metadata: Optional[dict[str, Any]] = None,
+    note: Optional[str] = None,
     key: Optional[str] = None,
     password: Optional[str] = None,
     codec: Optional[Literal["deflate", "none"]] = None,
@@ -846,6 +855,7 @@ def update(
     where: Optional[_Filter] = None,
     tables: Optional[dict[str, dict[str, Any]]] = None,
     metadata: Optional[dict[str, Any]] = None,
+    note: Optional[str] = None,
     grants: Optional[Iterable[dict[str, Any]]] = None,
     revoke: Optional[Sequence[str]] = None,
     key: Optional[str] = None,
@@ -1000,13 +1010,17 @@ def open(
     unlock_token: Optional[str] = None,
     now: Optional[datetime] = None,
     access_state: Union[str, "os.PathLike[str]", Literal[False], None] = None,
+    as_of: Optional[int] = None,
 ) -> Reader:
     """Opens a file by its path, or from its bytes, and one of its tables (the first without `table`).
 
     An online access key also needs `unlock_token` (`jzu1-...`), from the file owner's key service. `now` is the
     time a key that expires is checked against (a datetime with a time zone): the system clock when not given.
     A key that expires keeps a record of when it last opened the file; `access_state` is the folder for it (by
-    default one of the user's own), or False to keep none."""
+    default one of the user's own), or False to keep none.
+
+    `as_of` opens an earlier version (spec 11.3): the version number from `reader.versions()` — 0 is the full
+    write, *k* the file after *k* appends. A version past the newest is refused."""
 
 class FileResponse:
     status: int

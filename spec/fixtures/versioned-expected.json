@@ -1,0 +1,40 @@
+{
+  "versions": [
+    {
+      "version": 2,
+      "note": "added NA, dropped 1",
+      "rows": 5
+    },
+    {
+      "version": 1,
+      "note": "added east africa",
+      "rows": 5
+    },
+    {
+      "version": 0,
+      "note": "first write",
+      "rows": 3
+    }
+  ],
+  "asOf": {
+    "0": [
+      1,
+      2,
+      3
+    ],
+    "1": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "2": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  }
+}
