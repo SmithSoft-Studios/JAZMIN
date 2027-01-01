@@ -424,12 +424,23 @@ public static class JsonFormat
     /// <summary>Parses a JSON array of objects (or one object) and infers the schema.</summary>
     public static TabularData Parse(string json)
     {
-        using var doc = JsonDocument.Parse(json);
-        var items = doc.RootElement.ValueKind == JsonValueKind.Array
-            ? doc.RootElement.EnumerateArray().ToList()
-            : new List<JsonElement> { doc.RootElement };
-        var columns = InferColumns(items);
-        return new TabularData(columns, items.Select(item => ToValues(columns, item)).ToList());
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException e)
+        {
+            throw new JazminValidationException("The JSON to import is not valid", e);
+        }
+        using (doc)
+        {
+            var items = doc.RootElement.ValueKind == JsonValueKind.Array
+                ? doc.RootElement.EnumerateArray().ToList()
+                : new List<JsonElement> { doc.RootElement };
+            var columns = InferColumns(items);
+            return new TabularData(columns, items.Select(item => ToValues(columns, item)).ToList());
+        }
     }
 
     /// <summary>
@@ -442,16 +453,41 @@ public static class JsonFormat
         if (StartsWithArray(path))
         {
             using var stream = new Utf8FileBytes(path, "JSON");
-            foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream).ToBlockingEnumerable())
+            // A manual enumerator, so a System.Text.Json failure (malformed JSON, too deeply nested, trailing data)
+            // is wrapped in a JazminException - the error type the Rust core and the JavaScript library give - rather
+            // than leaking out. A non-JSON fault (invalid UTF-8, raised by Utf8FileBytes) already is a JazminException.
+            using var elements = JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream).ToBlockingEnumerable().GetEnumerator();
+            while (true)
+            {
+                JsonElement element;
+                try
+                {
+                    if (!elements.MoveNext()) break;
+                    element = elements.Current;
+                }
+                catch (JsonException e)
+                {
+                    throw new JazminValidationException("The JSON to import is not valid", e);
+                }
                 yield return element;
+            }
             yield break;
         }
         using var reader = new Utf8FileText(path, "JSON");
         while (reader.ReadLine() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            using var doc = JsonDocument.Parse(line);
-            yield return doc.RootElement.Clone();
+            JsonElement root;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                root = doc.RootElement.Clone();
+            }
+            catch (JsonException e)
+            {
+                throw new JazminValidationException("The JSON to import is not valid", e);
+            }
+            yield return root;
         }
     }
 

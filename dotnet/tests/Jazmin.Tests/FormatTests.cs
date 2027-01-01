@@ -40,6 +40,28 @@ public class FormatTests
     }
 
     [Fact]
+    public void Json_MalformedInputIsAJazminError()
+    {
+        // Valid UTF-8, but not valid JSON (a missing comma). The importer refuses it with a JazminException - the
+        // error type the Rust core and the JavaScript library give - not a raw System.Text.Json exception.
+        const string bad = """[{"a":1 "b":2}]""";
+        Assert.Throws<JazminValidationException>(() => JazminConvert.FromJson(bad));
+
+        var input = Path.Combine(Path.GetTempPath(), $"bad-{Guid.NewGuid():N}.json");
+        var output = Path.Combine(Path.GetTempPath(), $"bad-{Guid.NewGuid():N}.jzm");
+        try
+        {
+            File.WriteAllText(input, bad);
+            Assert.Throws<JazminValidationException>(() => JazminConvert.FromJsonFile(input, output));
+        }
+        finally
+        {
+            File.Delete(input);
+            File.Delete(output);
+        }
+    }
+
+    [Fact]
     public void Csv_RoundTrip_NullVersusEmpty()
     {
         var csv = JazminConvert.ToCsv(JazminConvert.FromJson(PeopleJson));

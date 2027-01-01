@@ -52,7 +52,11 @@ internal static class RowSet
         long previous = 0;
         for (var i = 0; i < count; i++)
         {
-            previous += (long)reader.VarUInt();
+            // Row ids are non-negative and at most 2^53 - 1 (they must fit in a double in every implementation), so a
+            // delta that would carry past that, or wrap a signed 64-bit add, is damage - like the Rust core and JS.
+            var delta = reader.VarUInt();
+            if (delta > (ulong)(FormatConstants.MaxSafeRowId - previous)) throw new JazminFormatException("A row id is out of range");
+            previous += (long)delta;
             ids[i] = previous;
         }
         return ids;

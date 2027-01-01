@@ -58,6 +58,7 @@ internal static class FormatConstants
     public const int MaxNestingDepth = 64; // lists and objects within one another (spec 5.4): deeper definitions are refused
     public const int MaxKdfIterations = 10_000_000; // a file asking for more is refused: each open would take minutes
     public const int DefaultIndexPageBytes = 64 * 1024; // target raw size of a sorted-index page (spec 8.1)
+    public const long MaxSafeRowId = (1L << 53) - 1; // 9007199254740991: row ids fit in a double everywhere, so a larger one is damage
 
     public static string ChunkSectionId(int table, int ordinal, string group) => $"{table}/chunk/{ordinal}/{group}";
     public static string IndexSectionId(int table, string column, string kind, int segment) => $"{table}/index/{column}/{kind}" + (segment > 0 ? $"/{segment}" : "");

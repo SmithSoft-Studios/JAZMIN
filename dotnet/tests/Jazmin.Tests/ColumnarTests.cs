@@ -301,4 +301,22 @@ public class ColumnarTests
             Assert.Throws<JazminFormatException>(() => Columnar.Decode(w.ToArray(), new[] { JazminType.String }, 16, 0));
         }
     }
+
+    [Fact]
+    public void DeltaStream_ThatOverflows64Bits_IsRejected()
+    {
+        // A delta-encoded int (or datetime) whose running total carries past 64 bits is damage: the reader errors,
+        // like the Rust core's checked add, instead of wrapping (an unchecked wrap of a datetime can even land back
+        // in range and read a silently wrong instant). A conforming writer falls back to plain before this happens.
+        var body = new ByteWriter();
+        body.VarInt(long.MaxValue); // first value
+        body.VarInt(1); // the next delta carries it past long.MaxValue
+        var w = new ByteWriter();
+        w.VarUInt((ulong)(1 + body.Length)); // the flags byte and the body
+        w.Byte(Columnar.Delta);
+        w.Bytes(body.AsSpan());
+        var raw = w.ToArray();
+        var error = Assert.Throws<JazminFormatException>(() => Columnar.Decode(raw, new[] { JazminType.Int }, 2, 0));
+        Assert.Contains("overflow", error.Message);
+    }
 }

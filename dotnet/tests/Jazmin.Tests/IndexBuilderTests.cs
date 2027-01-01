@@ -179,4 +179,22 @@ public sealed class IndexBuilderTests
         }
         Assert.All(files, file => Assert.False(File.Exists(file)));
     }
+
+    [Fact]
+    public void Postings_WithARowIdPastTwoToThe53_AreRejected()
+    {
+        // Row ids must fit in a double (at most 2^53 - 1) in every implementation. A postings section whose running
+        // row id carries past that - or would wrap a signed 64-bit add - is damage, refused like the Rust core and JS.
+        var w = new ByteWriter();
+        w.VarUInt(1); // one posting
+        w.VarUInt(1UL << 53); // row id 2^53: one past the largest allowed
+        var error = Assert.Throws<JazminFormatException>(() => RowSet.ReadPostings(new ByteReader(w.ToArray())));
+        Assert.Contains("out of range", error.Message);
+
+        // A row id exactly at the limit is read.
+        var ok = new ByteWriter();
+        ok.VarUInt(1);
+        ok.VarUInt((1UL << 53) - 1);
+        Assert.Equal(new[] { (1L << 53) - 1 }, RowSet.ReadPostings(new ByteReader(ok.ToArray())));
+    }
 }
