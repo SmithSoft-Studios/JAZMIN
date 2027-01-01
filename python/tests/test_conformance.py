@@ -21,7 +21,7 @@ import jazmin
 SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 # The levels of the suite this package passes.
-LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed", "merged"]
+LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "versions"]
 # The levels it does not pass yet.
 NOT_YET = []
 
@@ -211,6 +211,8 @@ def perform(case, file):
     unlocks = options.pop("unlock", [])
     if "unlockToken" in options:
         options["unlock_token"] = options.pop("unlockToken")
+    if "asOf" in options:  # open the file as of an earlier version (spec 11.3)
+        options["as_of"] = options.pop("asOf")
     if "now" in options:  # the time the reader takes as the current time (spec 7.7)
         options["now"] = datetime.strptime(options["now"], "%Y-%m-%dT%H:%M:%S.%f%z")
     # The suite only reads: no record of a key's last use is kept (README, "The clock").
@@ -233,6 +235,13 @@ def perform(case, file):
             return {"row": rows_of(reader, [reader.get(action["row"])])[0]}
         if op == "verify":
             return {"verify": {"checkedBy": reader.verify()["checked_by"]}}
+        if op == "versions":
+            # The versions a file holds (spec 11.3), newest first; written_at is left out (it differs per fixture and
+            # is text through the C interface), so the cases compare only version, note and rows.
+            return {"versions": [
+                {"version": v["version"], "note": v["note"], "rows": [{"table": t["table"], "rows": t["rows"]} for t in v["rows"]]}
+                for v in reader.versions()
+            ]}
         if op == "send":
             # A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
             change_file(reader, action)

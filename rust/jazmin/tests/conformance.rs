@@ -12,7 +12,7 @@ use jazmin::{
 };
 
 /// The levels of the suite this library passes. `the_levels_this_library_passes` fails if any of their cases fails.
-const LEVELS: [&str; 7] = ["plain", "query", "encrypted", "shared", "files", "signed", "merged"];
+const LEVELS: [&str; 8] = ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "versions"];
 
 fn spec() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")
@@ -513,6 +513,11 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         .get("open")
         .and_then(|open| open.get("now"))
         .map(|now| instant(now.as_str().expect("now is text")));
+    // Open the file as of an earlier version (spec 11.3), when the case asks for it.
+    let as_of = case
+        .get("open")
+        .and_then(|open| open.get("asOf"))
+        .map(|v| v.as_f64().expect("asOf is a number") as u64);
     let options = OpenOptions {
         key: secret("key"),
         password: secret("password"),
@@ -520,7 +525,7 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         now,
         // The suite only reads: no record of a key's last use is kept (spec/conformance/README.md, "The clock").
         access_state: AccessState::Off,
-        as_of: None,
+        as_of,
     };
     let reader = Reader::open_path_with(spec().join("fixtures").join(file), &options)?;
     // Locks of stored files (spec 6.8.1) are opened once the file is, in the order given.
@@ -548,6 +553,22 @@ fn perform(case: &Json, file: &str) -> Result<Json, Error> {
         "count" => result("count", Json::Number(table.count(action.get("filter"))?.to_string())),
         "get" => result("row", row_of(table.columns(), &table.get(count_of(action, "row").expect("get has a row"))?)),
         "verify" => result("verify", result("checkedBy", text(reader.verify()?.checked_by.name()))),
+        "versions" => {
+            // The versions a file holds (spec 11.3), newest first. writtenAt is left out of the comparison: it is a
+            // real time that differs per fixture and is text through the C interface, so only version, note and rows
+            // are compared.
+            let Json::Array(entries) = jazmin::describe::versions(&reader)? else {
+                panic!("versions is an array")
+            };
+            let trimmed = entries
+                .into_iter()
+                .map(|entry| {
+                    let Json::Object(members) = entry else { panic!("a version is an object") };
+                    Json::Object(members.into_iter().filter(|(name, _)| name != "writtenAt").collect())
+                })
+                .collect();
+            result("versions", Json::Array(trimmed))
+        }
         "send" => {
             // A change file made with this key (spec 7.9): {} when the key may send these changes, else the refusal.
             change_file(&reader, table.columns(), action)?;

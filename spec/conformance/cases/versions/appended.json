@@ -1,0 +1,7 @@
+{
+  "level": "versions",
+  "about": "A file written before versions (formats 1.0-1.7.x) holds no version chain, so its versions are found by the backward trailer scan (spec 11.2): two versions, neither with a note.",
+  "cases": [
+    {"id":"versions/appended/list","spec":["11.2","11.3"],"files":["js-appended.jzm","dotnet-appended.jzm"],"do":{"op":"versions"},"expect":{"versions":[{"version":1,"note":null,"rows":[{"table":"","rows":490}]},{"version":0,"note":null,"rows":[{"table":"","rows":400}]}]}}
+  ]
+}

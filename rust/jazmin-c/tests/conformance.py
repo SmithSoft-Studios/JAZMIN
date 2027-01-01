@@ -27,7 +27,7 @@ from pathlib import Path
 import pyarrow as pa
 
 SPEC = Path(__file__).resolve().parents[3] / "spec"
-LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed", "merged"]
+LEVELS = ["plain", "query", "encrypted", "shared", "files", "signed", "merged", "versions"]
 KINDS = {
     1: "format",
     2: "key",
@@ -86,6 +86,7 @@ for name, arguments in {
     "jazmin_issue_file_unlock_token": [TEXT, TEXT, TEXT, OUT],
     "jazmin_verify": [POINTER, OUT],
     "jazmin_verify_quick": [POINTER, OUT],
+    "jazmin_versions": [POINTER, OUT],
     "jazmin_test_verify_publisher": [TEXT, TEXT, TEXT, TEXT, OUT, ctypes.c_size_t, TEXT, ctypes.c_int64, OUT],
     "jazmin_create": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
     "jazmin_append": [TEXT, TEXT, TEXT, POINTER, TEXT, ERROR],
@@ -182,6 +183,8 @@ class Reader:
         members = {"accessState": False}  # the suite only reads: no record of a key's last use (README, "The clock")
         if "now" in options:
             members["now"] = milliseconds(options["now"])
+        if "asOf" in options:  # open the file as of an earlier version (spec 11.3)
+            members["asOf"] = options["asOf"]
         secrets = [text(options.get(name)) for name in ("key", "password", "unlockToken")]
         rest = [*secrets, as_json(members), ctypes.byref(self.handle)]
         if from_memory:
@@ -436,6 +439,14 @@ def perform(case, path, from_memory):
             return {"row": reader.canonical(name, row)[0]}
         if op == "verify":
             return {"verify": {"checkedBy": json.loads(given(lib.jazmin_verify, reader.handle))["checkedBy"]}}
+        if op == "versions":
+            # The versions a file holds (spec 11.3), newest first; writtenAt is left out (it differs per fixture and
+            # is text through the C interface), so the cases compare only version, note and rows.
+            versions = json.loads(given(lib.jazmin_versions, reader.handle))
+            return {"versions": [
+                {"version": v["version"], "note": v["note"], "rows": [{"table": t["table"], "rows": t["rows"]} for t in v["rows"]]}
+                for v in versions
+            ]}
         if op == "read-all":
             for table in reader.describe("file")["tables"]:
                 reader.rows(table["name"], None)
