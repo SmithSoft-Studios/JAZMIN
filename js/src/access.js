@@ -266,12 +266,20 @@ export function unsealSlot(keySlots, secret, salt, fileId, share) {
     throw new JazminUnlockRequiredError('This key needs an unlock token from the file owner\'s key service',
       { fileId: fileId.toString('hex'), keyId: id.toString('hex') });
   }
+  let bundle;
   try {
-    return parseJsonText(decrypt(slotKek(secret, slot.online ? share : undefined, salt), slot.sealed, slotAad(fileId, id)).toString('utf8'), 'A key slot', true);
+    bundle = parseJsonText(decrypt(slotKek(secret, slot.online ? share : undefined, salt), slot.sealed, slotAad(fileId, id)).toString('utf8'), 'A key slot', true);
   } catch (error) {
     if (slot.online) throw new JazminKeyError('The unlock token is not valid for this key and file');
     throw error;
   }
+  // Spec 7.6: a key slot's `expires`, if present, must be a valid datetime - a key that expires must not open as one
+  // that never does. An absent `expires` is a non-expiring key. Fail closed on anything else, like the Rust core, so
+  // a present-but-empty, null or unreadable value can never be read as "no expiry".
+  if (bundle.expires !== undefined && !(typeof bundle.expires === 'string' && Number.isFinite(Date.parse(bundle.expires)))) {
+    throw new JazminFormatError("This key's expiry date is not valid");
+  }
+  return bundle;
 }
 
 /** What the owner signs: the key-slot list section (which holds each page's digest) and the header section. */

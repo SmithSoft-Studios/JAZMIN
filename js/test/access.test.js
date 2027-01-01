@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   JazminAccessKey, JazminFormatError, JazminKey, JazminKeyError, JazminValidationError, JazminWriter, open, write,
 } from '../src/index.js';
+import { buildKeySlotPages, parseKeySlots, sealSlot, unsealSlot } from '../src/access.js';
 
 const owner = JazminKey.generate();
 const bob = owner.createAccessKey();
@@ -132,4 +133,24 @@ test("the owner's grant list gives each key's extra file groups, which a new gra
   const r = open(shared, { key: owner });
   assert.deepEqual(r.access.grants.map((g) => [g.label, g.files]), [['Bob', ['hr']], ['Sally', '*'], ['Carol', undefined]]);
   r.close();
+});
+
+test('unsealing a key slot fails closed when its expiry is present but not a valid date (spec 7.6)', () => {
+  // The reference writers only ever store a valid ISO-8601 `expires` or none at all, so a present-but-unreadable
+  // value can arise only from a foreign or damaged slot. The reader must refuse it, never treat it as "no expiry"
+  // and open as a non-expiring key - matching the Rust core (fail closed).
+  const secret = Buffer.alloc(32, 7);
+  const salt = Buffer.alloc(32, 9);
+  const fileId = Buffer.alloc(16, 3);
+  const roundTrip = (bundle) => {
+    const page = buildKeySlotPages([sealSlot(secret, salt, fileId, bundle)])[0].raw;
+    return unsealSlot(parseKeySlots(page), secret, salt, fileId);
+  };
+  for (const bad of ['', null, 0, false, 'not-a-date', '2026-13-40T00:00:00Z']) {
+    assert.throws(() => roundTrip({ header: 'h', expires: bad }), (e) =>
+      e instanceof JazminFormatError && /expiry date is not valid/.test(e.message), `expires ${JSON.stringify(bad)}`);
+  }
+  // An absent `expires` is a non-expiring key; a valid one is read back unchanged.
+  assert.equal(roundTrip({ header: 'h' }).expires, undefined);
+  assert.equal(roundTrip({ header: 'h', expires: '2030-01-01T00:00:00.000Z' }).expires, '2030-01-01T00:00:00.000Z');
 });

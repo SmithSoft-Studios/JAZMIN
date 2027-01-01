@@ -946,6 +946,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   never set when the lease was released, so a reference kept past the lease (which the docs say not to do) passed the
   check and reached a reader the cache may have freed or reused. Releasing the lease now shuts off the borrowed reader,
   so a later call throws "The reader is closed" rather than reaching freed memory. No file format change.
+- **JavaScript: a key whose expiry is present but unreadable is refused, not treated as non-expiring.** Spec 7.6
+  requires a reader to refuse a key whose `expires` it cannot read — "a key that expires must never open as one that
+  does not." The Node library tested the field for truthiness, so a present-but-empty, `null` or unreadable `expires`
+  opened the key as a non-expiring one. It now validates the access bundle's `expires` once, where the key is opened
+  (an absent value is a non-expiring key; anything present must be a readable date), and the owner-directory paths that
+  issue unlock tokens and apply change files test the grant's `expires` for presence, not truth. The reference writers
+  only ever store a valid date or none, so this bit only a validly-signed file from another or an older writer; the
+  browser library and the Rust core already failed closed, so this was a JavaScript-only conformance gap. No file
+  format change.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

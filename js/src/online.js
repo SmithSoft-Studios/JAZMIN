@@ -58,8 +58,11 @@ export function issueUnlockToken(path, ownerKey, accessKey, { now } = {}) {
   const grant = ownerGrants(path, ownerKey).grants.find((g) => g.accessKey.id === keyId);
   if (!grant) throw new JazminValidationError(`Key ${keyId} has no grant in this file`);
   if (grant.mode !== 'online') throw new JazminValidationError(`Key ${keyId} is an offline grant - it needs no unlock token`);
-  if (grant.expires && !(toMs(now) <= Date.parse(grant.expires))) { // an unreadable date counts as expired
-    throw new JazminAccessExpiredError(`Access for key ${keyId} expired at ${grant.expires}`);
+  if (grant.expires !== undefined) { // present: must read as a date and not be past; absent is a non-expiring grant
+    const expires = Date.parse(grant.expires); // an unreadable or empty date counts as expired - fail closed
+    if (!(Number.isFinite(expires) && toMs(now) <= expires)) {
+      throw new JazminAccessExpiredError(`Access for key ${keyId} expired at ${grant.expires}`);
+    }
   }
   return encodeUnlockToken(Buffer.from(grant.share, 'base64'));
 }

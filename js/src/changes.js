@@ -185,8 +185,9 @@ function openChangeFile(target, change, { key, password, keyId, receivedAt }) {
   const found = findKey(change, keys);
   for (const grant of found < 0 ? [] : [candidates[found]]) {
     const reader = open(change, { key: new JazminKey(keys[found]), [NO_BROTLI]: true });
-    // A grant that expires: the change file must have been written, and have arrived, before it expired.
-    if (grant.expires) {
+    // A grant that expires: the change file must have been written, and have arrived, before it expired. A present
+    // but empty, null or unreadable `expires` fails closed below; only an absent one is a non-expiring grant.
+    if (grant.expires !== undefined) {
       const expires = Date.parse(grant.expires);
       const problem = !Number.isFinite(expires) ? `its expiry '${grant.expires}' isn't a date`
         : !(Number(receivedAt) <= expires) ? `it arrived at ${new Date(Number(receivedAt)).toISOString()}, after the key's access expired at ${grant.expires}`
