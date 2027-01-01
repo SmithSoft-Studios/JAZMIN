@@ -6894,9 +6894,9 @@ account: one value's rows lie in about 49 chunk(s), about 4,708 KB to read (inde
   were written with partitions mixed; `write()` with `regroup: true` avoids
   that from the start (section 15.5).
 
-### 25.2 The native tool, built on the core (work in progress)
+### 25.2 The native tool, built on the core
 
-The npm `jazmin` above needs Node. A **single native tool**, also called `jazmin`, is being built on the Rust core
+The npm `jazmin` above needs Node. A **single native tool**, also called `jazmin`, is built on the Rust core
 (`rust/jazmin-cli`, issue `#670`): one binary that drives every operation, with no runtime to install, for agents and
 scripts. It runs the same implementation as the C, Python, Java, Go, Swift and C++ bindings, so the files it writes are
 read by all of them. It is built from the repository today; the owner releases the per-platform binaries later.
