@@ -351,17 +351,26 @@ impl std::fmt::Debug for RotatedOwner {
 /// it, so the old owner key, the old access keys and the old unlock tokens open nothing of it; copies of the old
 /// version stay readable with them. Hand each person their new key: what is given here is the only record of them.
 pub fn rotate_owner_key(path: impl AsRef<Path>, key: &str, new_key: Option<&str>) -> Result<RotatedOwner> {
+    rotate_owner_key_at(path, key, new_key, crate::reader::now_ms())
+}
+
+/// [`rotate_owner_key`] with the instant it checks the grants against, and writes the new version as of, given: one
+/// value for both, so a grant is reissued a new key exactly when it keeps a key slot (spec 7.7). The public entry pins
+/// it to the clock; a test gives a fixed instant. The JavaScript and .NET libraries take the same `now`.
+fn rotate_owner_key_at(path: impl AsRef<Path>, key: &str, new_key: Option<&str>, now: i64) -> Result<RotatedOwner> {
     let owner_key = match new_key {
         Some(new_key) if matches!(keys::parse_any_key(new_key)?, AnyKey::Master(_)) => new_key.to_owned(),
         Some(_) => return Err(invalid("The new key must be an owner key (jzk1-...)")),
         None => keys::generate_key()?,
     };
     let mut opened = Updating::open(path, Some(key), None)?;
+    // Written as of the same instant the grants are checked against, so the writer drops exactly the grants left out
+    // here; otherwise a grant expiring in between would be reissued a key that opens nothing.
+    opened.created = Some(now);
     let Some(directory) = &opened.directory else {
         return Err(invalid("The file is not shared with access keys: rotate_key changes its key"));
     };
     let limits = opened.reader.has_edit_limits()?;
-    let now = crate::reader::now_ms();
     let (mut grants, mut carried, mut access_keys) = (Vec::new(), HashSet::new(), Vec::new());
     for old in directory.get("grants").and_then(Json::as_array).ok_or_else(malformed_grant)? {
         let old_key = old.get("key").and_then(Json::as_str).ok_or_else(malformed_grant)?;
@@ -484,6 +493,10 @@ pub struct Updating {
     on_progress: Option<OnProgress>,
     /// The new version's key, when it is to be another.
     rekey: Option<Rekey>,
+    /// The instant the new version is written as of (spec 7.7), pinned by the caller so that the grant filters and the
+    /// writer agree on which grants have expired. `None`: the writer reads the clock when it writes. Set by
+    /// [`rotate_owner_key`], where the grants are checked against the clock before the file is written again.
+    created: Option<i64>,
     /// `None`: the caller holds it.
     lock: Option<WriterLock>,
 }
@@ -523,6 +536,7 @@ impl Updating {
             password: password.map(str::to_owned),
             on_progress: None,
             rekey: None,
+            created: None,
             lock,
         })
     }
@@ -628,6 +642,7 @@ impl Updating {
             password,
             on_progress,
             rekey,
+            created,
             // Held until the new version is in the file's place.
             lock,
         } = self;
@@ -672,8 +687,9 @@ impl Updating {
             None => (None, HashSet::new()),
         };
         // The grants of a shared file the writer leaves out because their time has passed (spec 7.7): counted here, from
-        // the same rule the writer drops them by (a grant is kept while its time is after the moment it is written).
-        let now = crate::reader::now_ms();
+        // the same rule the writer drops them by (a grant is kept while its time is after the moment it is written). When
+        // the caller pinned that moment (`created`), count against it so the count matches what the writer drops.
+        let now = created.unwrap_or_else(crate::reader::now_ms);
         let expired_grants_removed = grants.as_ref().map_or(0, |grants| {
             grants.iter().filter(|grant| grant.expires.is_some_and(|expires| expires <= now)).count() as u64
         });
@@ -703,6 +719,7 @@ impl Updating {
             update,
             rows,
             on_progress,
+            created,
         )?;
         Ok((done, expired_grants_removed, lock))
     }
@@ -734,6 +751,7 @@ fn apply(
     update: &Update,
     rows: &mut RowsOf,
     on_progress: Option<OnProgress>,
+    created: Option<i64>,
 ) -> Result<Vec<(String, Updated)>> {
     let shared = grants.is_some();
     let mut plans: Vec<Option<Plan>> = (0..tables.len()).map(|_| None).collect();
@@ -806,6 +824,11 @@ fn apply(
     }
     if let Some(bytes) = update.chunk_bytes {
         write.chunk_bytes = bytes;
+    }
+    // When the caller pinned the instant (rotate_owner_key), the new version is written as of it, so the writer drops
+    // exactly the grants the reissue counted as expired. Otherwise the writer reads the clock as it writes.
+    if created.is_some() {
+        write.created = created;
     }
     // Beside the file, and its writer's alone while it is written (spec 11). What protects the open file that is read
     // is given to the new version when it is whole.
@@ -2168,5 +2191,51 @@ mod tests {
         assert_eq!(done.expired_grants_removed, 0, "a file that is not shared drops no grants");
         fs::remove_file(&path).unwrap();
         fs::remove_file(&plain).unwrap();
+    }
+
+    /// rotate_owner_key writes the new version as of the same instant it checks the grants against (spec 7.7), so a
+    /// grant keeps a key slot exactly when it is reissued a new key. Were the reissue and the write to read the clock
+    /// apart, a grant expiring in between would be handed a key that opens nothing. (Parity with the JavaScript and
+    /// .NET libraries, which pin `now` for both; review UC-F2.)
+    #[test]
+    fn rotate_owner_key_reissues_exactly_the_grants_it_keeps() {
+        let owner = crate::generate_key().unwrap();
+        let day = 86_400_000_i64;
+        let t0 = 1_600_000_000_000_i64; // a fixed instant (2020), long before the real clock
+        let grant = |expires: Option<i64>| Grant {
+            key: crate::generate_access_key(&owner).unwrap(),
+            rows: Granted::All,
+            columns: Granted::All,
+            expires,
+            ..Grant::default()
+        };
+        let options = WriteOptions {
+            key: Some(owner.clone()),
+            created: Some(t0 - day),
+            access: Some(Access {
+                grants: vec![grant(None), grant(Some(t0 + day)), grant(Some(t0 - 1))],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        let path = std::env::temp_dir().join(format!("jazmin-rotate-pin-{}.jzm", std::process::id()));
+        let mut writer = Writer::new(Vec::new(), vec![scalar("id", Type::Int)], &options).unwrap();
+        writer.write_row(vec![Value::Int(1)]).unwrap();
+        fs::write(&path, writer.finish().unwrap()).unwrap();
+
+        // Rotate as of t0: the never-ending grant and the one ending a day later are kept; the one that ended a moment
+        // ago is dropped. The write happens as of t0 too, so every key handed back opens the file, read as of t0.
+        let done = rotate_owner_key_at(&path, &owner, None, t0).unwrap();
+        assert_eq!(done.access_keys.len(), 2, "the grant whose time had passed is not reissued");
+        for reissued in &done.access_keys {
+            let mut options = OpenOptions::key(&reissued.key);
+            options.access_state = crate::access::AccessState::Off;
+            options.now = Some(t0);
+            assert!(
+                Reader::open_path_with(&path, &options).is_ok(),
+                "a reissued key must open the rotated file - it would not, were the reissue and the write to read the clock apart",
+            );
+        }
+        fs::remove_file(&path).unwrap();
     }
 }
