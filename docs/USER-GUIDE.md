@@ -8811,6 +8811,9 @@ jazmin::buffer page = reader.read_file("index.html", 0);         // a stored fil
 - **`describe_json(what)`** returns the raw JSON of `"file"`, `"files"`, `"locks"`, `"masked"`, `"access"`, `"package"`
   or `"shapes"` — the same JSON every binding returns. `unlock`, `verify`, `read_file`/`open_file`, `changed` and
   `refresh` are the rest of the reading surface, each as the C interface documents it.
+- **`versions_json()`** returns the file's versions (spec 11.3) as raw JSON, newest first — each with its number
+  (0 the full write, *k* after *k* appends), `writtenAt`, `note` (null when none) and each table's live `rows`. Open
+  the file as of an earlier version with `open_options().as_of(k)`; a version past the newest is a validation error.
 - **Keys, passwords and unlock tokens go in options**, never in JSON: `open_options().key(secret).password(secret).unlock_token(secret)`,
   and `now(ms)` / `no_access_state()` for the C interface's open options. A `jazmin::secret` holds the text.
 - **Errors are C++ exceptions by default** — a class per C status (`jazmin::format_error`, `key_error`,

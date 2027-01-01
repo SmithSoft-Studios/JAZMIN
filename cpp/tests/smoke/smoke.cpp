@@ -83,6 +83,30 @@ int main(int argc, char** argv) {
     std::fprintf(stdout, "  missing-file kind=%d msg=%s\n", static_cast<int>(missing.code()),
                  missing.message().c_str());
 
+    // Versions (spec 11.3): the cross-library fixture js-versioned.jzm holds three versions, newest first, with their
+    // notes; opening it as of version 0 sees that version's three rows; a version past the newest is refused.
+    {
+        const std::string versioned = dir + "/js-versioned.jzm";
+        jazmin::error_info ve;
+        jazmin::reader rv = jazmin::open(versioned.c_str(), jazmin::open_options(), ve);
+        check(!ve, "open js-versioned.jzm");
+        const std::string versions = rv.versions_json(ve);
+        check(!ve && versions.find("\"note\":\"first write\"") != std::string::npos, "versions_json lists the notes");
+        const std::string::size_type newest = versions.find("\"version\":2,");
+        const std::string::size_type oldest = versions.find("\"version\":0,");
+        check(newest != std::string::npos && oldest != std::string::npos && newest < oldest,
+              "versions are newest first");
+
+        jazmin::error_info ae;
+        jazmin::reader r0 = jazmin::open(versioned.c_str(), jazmin::open_options().as_of(0), ae);
+        check(!ae, "open js-versioned.jzm as of version 0");
+        check(!ae && r0.count(ae) == 3, "as of version 0 the file had three rows");
+
+        jazmin::error_info pe;
+        jazmin::reader rp = jazmin::open(versioned.c_str(), jazmin::open_options().as_of(9), pe);
+        check(pe.failed() && pe.code() == jazmin::kind::validation, "a version past the newest is a validation error");
+    }
+
     // Writing: create a small file with the writer, give it rows as CSV (no Arrow needed here), and read it back.
     // A distinct name per build so the two smoke variants do not race for one path.
 #if defined(JAZMIN_NO_EXCEPTIONS)
