@@ -466,10 +466,17 @@ public:
         no_access_state_ = true;
         return *this;
     }
+    // Open the file as of an earlier version (spec 11.3): 0 is the full write, k the file after k appends (see
+    // reader::versions_json). A version past the newest is a validation error.
+    open_options& as_of(std::uint64_t version) {
+        as_of_ = version;
+        has_as_of_ = true;
+        return *this;
+    }
 
     // The JSON of the time-and-folder options (never a secret), or an empty string for none.
     std::string options_json() const {
-        if (!has_now_ && !no_access_state_) {
+        if (!has_now_ && !no_access_state_ && !has_as_of_) {
             return std::string();
         }
         detail::json_writer w;
@@ -479,6 +486,9 @@ public:
         }
         if (no_access_state_) {
             w.key("accessState").boolean(false);
+        }
+        if (has_as_of_) {
+            w.key("asOf").number(static_cast<std::int64_t>(as_of_));
         }
         w.end_object();
         return w.str();
@@ -493,11 +503,13 @@ private:
     secret password_;
     secret unlock_token_;
     std::int64_t now_ = 0;
+    std::uint64_t as_of_ = 0;
     bool has_key_ = false;
     bool has_password_ = false;
     bool has_unlock_token_ = false;
     bool has_now_ = false;
     bool no_access_state_ = false;
+    bool has_as_of_ = false;
 };
 
 // A query: which rows and columns to read. The filter is JAZMIN's filter language as JSON text, the same text in every
@@ -917,6 +929,15 @@ public:
         });
     }
 
+    // The file's versions, newest first (spec 11.3), as a JSON array: each {"version", "writtenAt", "note" (null when
+    // none), "rows": [{"table", "rows"}]}. The same JSON every binding returns. Open an earlier version with
+    // open_options::as_of. An access-controlled file needs the owner key.
+    std::string versions_json(error_info& err) noexcept {
+        return text_out(err, [&](jazmin_buffer* out, jazmin_error** e) {
+            return jazmin_versions(handle_, out, e);
+        });
+    }
+
     std::uint64_t count(error_info& err) noexcept { return count(nullptr, nullptr, err); }
     std::uint64_t count(const jazmin::query& q, error_info& err) noexcept {
         std::string filter = q.query_filter_json();
@@ -1070,6 +1091,9 @@ public:
 #if !defined(JAZMIN_NO_EXCEPTIONS)
     std::string describe_json(const char* what) {
         return detail::checked([&](error_info& e) { return describe_json(what, e); });
+    }
+    std::string versions_json() {
+        return detail::checked([&](error_info& e) { return versions_json(e); });
     }
     std::uint64_t count() { return detail::checked([&](error_info& e) { return count(e); }); }
     std::uint64_t count(const jazmin::query& q) {
