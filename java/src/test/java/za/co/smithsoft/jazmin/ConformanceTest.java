@@ -53,7 +53,7 @@ import org.junit.jupiter.api.Test;
  */
 class ConformanceTest {
     static final Path SPEC = Path.of("..", "spec").toAbsolutePath().normalize();
-    static final List<String> LEVELS = List.of("plain", "query", "encrypted", "shared", "files", "signed", "merged");
+    static final List<String> LEVELS = List.of("plain", "query", "encrypted", "shared", "files", "signed", "merged", "versions");
     /** The levels the Java library does not claim: none. */
     static final List<String> NOT_YET = List.of();
     /** The levels that write: WriteConformanceTest runs them. */
@@ -521,6 +521,9 @@ class ConformanceTest {
         if (open.containsKey("now")) {
             options.now(OffsetDateTime.parse((String) open.get("now")).toInstant());
         }
+        if (open.containsKey("asOf")) { // open the file as of an earlier version (spec 11.3)
+            options.asOf(Json.whole(open.get("asOf")));
+        }
         Query query = new Query();
         if (action.containsKey("filter")) {
             query.filter(Json.write(action.get("filter")));
@@ -571,6 +574,24 @@ class ConformanceTest {
                     return Map.of("row", canonical(table(reader, name), new ByteArrayInputStream(reader.getRow(name, Json.whole(action.get("row"))))).get(0));
                 case "verify":
                     return Map.of("verify", Map.of("checkedBy", reader.verify().checkedBy()));
+                case "versions": {
+                    // The versions a file holds (spec 11.3), newest first. writtenAt is left out: it differs per
+                    // fixture and is text here but a number in JavaScript, so the cases compare only version, note and
+                    // rows. A LinkedHashMap holds the entry because a version with no note has note == null.
+                    List<Object> out = new ArrayList<>();
+                    for (Version v : reader.versions()) {
+                        List<Object> tables = new ArrayList<>();
+                        for (Version.TableRows t : v.rows()) {
+                            tables.add(Map.of("table", t.table(), "rows", t.rows()));
+                        }
+                        Map<String, Object> entry = new LinkedHashMap<>();
+                        entry.put("version", v.version());
+                        entry.put("note", v.note());
+                        entry.put("rows", tables);
+                        out.add(entry);
+                    }
+                    return Map.of("versions", out);
+                }
                 case "read-all":
                     for (Table table : reader.describe().tables()) {
                         rows(reader, table.name(), new Query());

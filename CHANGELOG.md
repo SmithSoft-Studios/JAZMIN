@@ -34,7 +34,8 @@ numbers: their releases are under "Python package" and "Java library" headings.
   already carried), reading the same cross-language fixtures. The Swift package has versions too
   (`reader.versions()` → `[JazminVersion]`, `reader.versionsJSON()`, and the `OpenOptions.asOf` open option). The C++
   header-only wrapper has versions too (`reader.versions_json()` and `open_options::as_of(k)`). **Every language now
-  has file versions.** A cross-language conformance level follows in a later slice. Design: `docs/design/versions.md`.
+  has file versions,** proven by a new `versions` conformance level (`spec/conformance/cases/versions`) that all ten
+  runners pass. Design: `docs/design/versions.md`.
 - **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
   `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
   the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is

@@ -30,7 +30,7 @@ import (
 var spec = filepath.Join("..", "..", "spec")
 
 // readingLevels are every reading level of the conformance suite.
-var readingLevels = []string{"plain", "query", "encrypted", "shared", "files", "signed", "merged"}
+var readingLevels = []string{"plain", "query", "encrypted", "shared", "files", "signed", "merged", "versions"}
 
 // TestConformance runs every case of the covered reading levels, each file opened by its path.
 func TestConformance(t *testing.T) {
@@ -248,6 +248,28 @@ func runAt(t *testing.T, fixture, path string, c aCase) {
 		var result map[string]any
 		result, opErr = reader.Verify()
 		got, want = project(result, asMap(c.expect["verify"])), c.expect["verify"]
+	case "versions":
+		// The versions a file holds (spec 11.3), newest first. WrittenAt is left out: it differs per fixture and is
+		// a string here but a number in JavaScript, so the cases compare only version, note and rows. Built as maps
+		// so the JSON keys sort the same way the decoded expectation does.
+		var versions []jazmin.FileVersion
+		versions, opErr = reader.Versions()
+		if opErr == nil {
+			list := make([]any, len(versions))
+			for i, v := range versions {
+				tables := make([]any, len(v.Rows))
+				for j, t := range v.Rows {
+					tables[j] = map[string]any{"table": t.Table, "rows": float64(t.Rows)}
+				}
+				var note any
+				if v.Note != nil {
+					note = *v.Note
+				}
+				list[i] = map[string]any{"version": float64(v.Version), "note": note, "rows": tables}
+			}
+			got = list
+		}
+		want = c.expect["versions"]
 	case "shape":
 		got, opErr = shapeOp(reader, table, c.do, c.doRaw["shape"])
 		want = c.expect
@@ -614,6 +636,9 @@ func openOptions(open map[string]any) []jazmin.Option {
 	}
 	if token, ok := open["unlockToken"].(string); ok {
 		opts = append(opts, jazmin.WithUnlockToken(token))
+	}
+	if asOf, ok := open["asOf"].(float64); ok { // open the file as of an earlier version (spec 11.3)
+		opts = append(opts, jazmin.WithAsOf(uint64(asOf)))
 	}
 	// The suite only reads, so it keeps no record of a key's last use (spec, "The clock"); without it the test
 	// machine's clock would trip the rollback check against a key whose stored last access is in the future.

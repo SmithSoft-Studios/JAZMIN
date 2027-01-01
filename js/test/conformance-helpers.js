@@ -104,6 +104,7 @@ function openOptions(given = {}) {
   if (given.password !== undefined) options.password = resolve(given.password);
   if (given.unlockToken !== undefined) options.unlockToken = resolve(given.unlockToken);
   if (given.now !== undefined) options.now = given.now; // the time the reader takes as the current time (spec 7.7)
+  if (given.asOf !== undefined) options.asOf = given.asOf; // open the file as of an earlier version (spec 11.3)
   // A key that expires keeps a record of when it was last used (spec 7.7). The suite reads files only: it keeps none.
   options.accessState = false;
   return options;
@@ -162,6 +163,9 @@ function perform(reader, action) {
     case 'count': return { count: reader.count(action.filter ?? null) };
     case 'get': return { row: rowOf(columns, reader.get(action.row)) };
     case 'verify': return { verify: { checkedBy: reader.verify().checkedBy } };
+    // The file's versions, newest first (spec 11.3). writtenAt is left out: it is a real time that differs per fixture
+    // and is a number here but a string through the C interface, so the cases compare only version, note and rows.
+    case 'versions': return { versions: reader.versions().map((v) => ({ version: v.version, note: v.note ?? null, rows: v.rows.map((t) => ({ table: t.table, rows: t.rows })) })) };
     case 'files': {
       const files = reader.files.map((f) => ({ path: f.path, type: f.type, size: f.size, sha256: f.sha256, ...(f.lock ? { lock: f.lock.id } : {}) }));
       return { files: files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };

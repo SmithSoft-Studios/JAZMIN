@@ -150,12 +150,12 @@ Legend: ✅ full · 🔶 partial · ❌ none · — not applicable. JavaScript a
 - **J-8 schema + codegen** (JSON Schema per table, C#/TypeScript). ✅ Done: JSON Schema (`jsonSchema`) on all six
   surfaces (JS/.NET built it, then ported to core/Python/C/Java); C#/TypeScript codegen (`--as cs|ts`) stays a
   JavaScript-CLI nicety. No format gate.
-- **File versions (#305 item 3):** `versions()` and open "as of" — the "what did the AI change?" feature.
-  **Design approved (#675) and building** (`docs/design/versions.md`): two optional `Header` fields (`previous`,
-  `note`), additive and backward-compatible, no crypto, no format-version bump. A per-row hash chain
-  (tamper-evidence) is scoped out and would be its own proposal. **Rust core, JavaScript and .NET done**
-  (`versions()`, open as-of, a per-version `note`), with the first cross-language fixtures (`js-versioned.jzm`,
-  `dotnet-versioned.jzm`) read by all three; the other bindings, the CLI and a conformance level follow.
+- **File versions (#305 item 3): ✅ done.** `versions()` and open "as of" — the "what did the AI change?" feature.
+  **Design approved (#675)** (`docs/design/versions.md`): two optional `Header` fields (`previous`, `note`), additive
+  and backward-compatible, no crypto, no format-version bump. A per-row hash chain (tamper-evidence) is scoped out and
+  would be its own proposal. Built in every language (core, JavaScript, .NET, Python, C, Java, Go, Swift, C++) and the
+  CLI (`jazmin versions`, `--as-of`), proven by the cross-language fixtures (`js-versioned.jzm`, `dotnet-versioned.jzm`)
+  and a `versions` conformance level that all ten runners pass.
 
 ### Phase 4 — verified origin and the root key
 

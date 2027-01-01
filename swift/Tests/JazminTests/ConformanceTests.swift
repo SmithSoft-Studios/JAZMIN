@@ -19,7 +19,7 @@ final class ConformanceTests: XCTestCase {
     // Operations this slice performs.
     static let supported: Set<String> = [
         "open", "count", "describe", "find", "rows", "get", "verify", "read-all",
-        "access", "locks", "masked", "merged",
+        "access", "locks", "masked", "merged", "versions",
         "files", "actions", "package", "shapes", "shape", "read-file", "read-file-range",
         "verify-publisher", "send",
     ]
@@ -33,6 +33,7 @@ final class ConformanceTests: XCTestCase {
     func testMergedLevel() throws { try runLevel("merged") }
     func testFilesLevel() throws { try runLevel("files") }
     func testSignedLevel() throws { try runLevel("signed") }
+    func testVersionsLevel() throws { try runLevel("versions") }
     func testWriteLevel() throws { try runWriteLevel() }
     func testSequencesLevel() throws { try runSequencesLevel() }
 
@@ -167,6 +168,18 @@ final class ConformanceTests: XCTestCase {
         case "verify":
             let result = try JSONValue.parse(reader.verify())
             return .object([("verify", .object([("checkedBy", result.member("checkedBy") ?? .null)]))])
+        case "versions":
+            // The versions a file holds (spec 11.3), newest first. writtenAt is left out: it differs per fixture and
+            // is a number in JavaScript but a string here, so the cases compare only version, note and rows.
+            let entries = try reader.versions().map { v -> JSONValue in
+                let rows = v.rows.map { t in JSONValue.object([("table", .string(t.table)), ("rows", .int(Int64(t.rows)))]) }
+                return .object([
+                    ("version", .int(Int64(v.version))),
+                    ("note", v.note.map { JSONValue.string($0) } ?? .null),
+                    ("rows", .array(rows)),
+                ])
+            }
+            return .object([("versions", .array(entries))])
         case "read-all":
             let file = try JSONValue.parse(reader.describe(.file))
             for table in file.member("tables")?.array ?? [] {
@@ -463,6 +476,9 @@ final class ConformanceTests: XCTestCase {
         options.accessState = .none
         if let now = open.member("now")?.string {
             options.now = Date(timeIntervalSince1970: Double(isoToMillis(now)) / 1000.0)
+        }
+        if let asOf = open.member("asOf")?.intValue {  // open the file as of an earlier version (spec 11.3)
+            options.asOf = UInt64(asOf)
         }
         return options
     }
