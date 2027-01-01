@@ -92,6 +92,16 @@ fn whole(p: &Parsed, name: &str) -> Result<Option<u64>, Fail> {
     }
 }
 
+/// A whole-number option that has to fit in a `u32` (how the format stores the KDF iteration count). A larger value
+/// is refused, never silently truncated: truncation could wrap a deliberately high iteration count down into the
+/// accepted range and quietly weaken a password-derived key.
+fn whole_u32(p: &Parsed, name: &str) -> Result<Option<u32>, Fail> {
+    match whole(p, name)? {
+        Some(n) => Ok(Some(u32::try_from(n).map_err(|_| Fail::Usage(format!("--{name} is at most {}", u32::MAX)))?)),
+        None => Ok(None),
+    }
+}
+
 pub fn inspect(args: &[String]) -> Result<(), Fail> {
     let p = parse(args, &[], &["what", "as-of"])?;
     let reader = open(&p)?;
@@ -349,7 +359,7 @@ pub fn create(args: &[String]) -> Result<(), Fail> {
     let options = CreateOptions {
         key,
         password,
-        kdf_iterations: whole(&p, "kdf-iterations")?.map(|n| n as u32),
+        kdf_iterations: whole_u32(&p, "kdf-iterations")?,
         chunk_rows: whole(&p, "chunk-rows")?.map(|n| n as usize),
         codec: codec(&p)?,
         sorted_by: sorted_by(&p),
@@ -555,7 +565,7 @@ pub fn convert(args: &[String]) -> Result<(), Fail> {
             let options = CreateOptions {
                 key,
                 password,
-                kdf_iterations: whole(&p, "kdf-iterations")?.map(|n| n as u32),
+                kdf_iterations: whole_u32(&p, "kdf-iterations")?,
                 chunk_rows: whole(&p, "chunk-rows")?.map(|n| n as usize),
                 codec: codec(&p)?,
                 sorted_by: sorted_by(&p),

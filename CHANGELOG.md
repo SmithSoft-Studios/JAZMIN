@@ -893,6 +893,12 @@ numbers: their releases are under "Python package" and "Java library" headings.
   system clock back to before the newest append (spec §7.7 / §11.3). No change to what is written. Both fixes are in
   every surface: the two libraries (JavaScript and .NET) and the Rust core that backs the C, Python, Java, Go, Swift
   and C++ bindings.
+- **Command-line tool: a too-large `--kdf-iterations` is refused, not truncated.** The KDF iteration count (from the
+  `--kdf-iterations` option of `create`/`convert`, or `kdfIterations` in a write spec) was cast straight to the 32-bit
+  field the format stores it in, so a value above `u32::MAX` wrapped around — a count like `4294968960` became `1664`,
+  silently weakening a password-derived key to near the minimum cost instead of failing. The tool now rejects a value
+  that does not fit (a clean usage error), and a spec's `kdfIterations` must be a whole number in range. Library
+  behaviour is unchanged; this was only the command-line tool's option parsing.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
