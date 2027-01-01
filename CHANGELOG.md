@@ -915,6 +915,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
   reachable by constructing the value directly through the Rust core API (and so affects the C, Python, Java, Go,
   Swift and C++ bindings that share the core); the import and conversion paths already fold a JSON `null` to a null
   cell, and the .NET and JavaScript libraries already treat it as a null cell, so no written file changes.
+- **.NET: Arrow timestamps are read with integer math, and an out-of-range instant is a `JazminException`.** When the
+  optional Arrow-in path read a microsecond or nanosecond timestamp, it converted it to milliseconds with a
+  floating-point division, which loses precision past 2^53 and could round a large nanosecond instant up across a
+  millisecond boundary — reading it one millisecond too high, and disagreeing with the Rust core (which C, Python,
+  Java, Go, Swift and C++ share) and with pandas/pyarrow, whose default resolution is nanoseconds. .NET now divides
+  with integer floor division, exactly as the core does, so every implementation reads the same instant (pre-1970
+  instants included). Separately, a foreign Arrow timestamp whose millisecond value is past what `DateTime` can hold
+  (after year 9999) raised a raw `ArgumentOutOfRangeException`; it is now refused with a `JazminException` that names
+  the column, like the library's other malformed-input errors. A timestamp produced by JAZMIN itself is in
+  milliseconds and was never affected.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

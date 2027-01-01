@@ -561,7 +561,12 @@ internal static class ArrowIpcReader
             {
                 var n = ReadI64(cells.Data, cells.DataFrom + 8 * at);
                 long ms;
-                if (kind.Unit > 1) ms = (long)Math.Floor((double)n / (kind.Unit / 1_000.0));
+                if (kind.Unit > 1)
+                {
+                    // Integer floor division, like the Rust core's div_euclid: a (double) divide loses precision past
+                    // 2^53 and can round a large nanosecond value up across a millisecond boundary.
+                    ms = FloorDiv(n, kind.Unit / 1_000);
+                }
                 else
                 {
                     try
@@ -573,7 +578,14 @@ internal static class ArrowIpcReader
                         throw Refused($"is datetime: {n} seconds since 1970 is out of range");
                     }
                 }
-                return DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+                try
+                {
+                    return DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    throw Refused($"is datetime: {ms} milliseconds since 1970 is out of range");
+                }
             }
             case (JazminType.Binary, KindTag.Binary):
                 return Bytes(cells, at, kind.Large);
@@ -732,4 +744,13 @@ internal static class ArrowIpcReader
     private static int ReadI32(byte[] bytes, int at) => BinaryPrimitives.ReadInt32LittleEndian(Slice(bytes, at, 4));
 
     private static long ReadI64(byte[] bytes, int at) => BinaryPrimitives.ReadInt64LittleEndian(Slice(bytes, at, 8));
+
+    /// <summary>Division that rounds towards negative infinity (Euclidean for a positive divisor), so a pre-1970
+    /// timestamp truncates the same way the Rust core's div_euclid does.</summary>
+    private static long FloorDiv(long n, long divisor)
+    {
+        var quotient = n / divisor;
+        var remainder = n % divisor;
+        return remainder != 0 && (remainder < 0) != (divisor < 0) ? quotient - 1 : quotient;
+    }
 }
