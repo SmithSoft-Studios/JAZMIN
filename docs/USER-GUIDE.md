@@ -8648,6 +8648,10 @@ page, _ := reader.ReadFile("index.html", 0, jazmin.ReadWhole) // a stored file (
 - **`reader.Describe()`** returns the file's typed description (tables, columns, metadata, encryption). For the other
   views, `reader.DescribeJSON(what)` gives the raw JSON of `"file"`, `"files"`, `"locks"`, `"masked"`, `"access"`,
   `"package"` or `"shapes"` — the same JSON every binding returns.
+- **`reader.Versions()`** lists the file's versions (spec 11.3), newest first, as `[]jazmin.FileVersion`: each with its
+  number (0 is the full write, *k* the file after *k* appends), `WrittenAt`, `Note` (nil when none) and `Rows` (each
+  table's live row count). Open the file as it was at an earlier version with `jazmin.WithAsOf(k)`; a version past the
+  newest is `ErrValidation`. `reader.VersionsJSON()` gives the raw JSON.
 - **`reader.Unlock(lock, password, unlockToken)`** opens a lock for as long as the reader is open; its stored files can
   then be read and its masked columns become columns of their tables. Pass `""` for a password or token that does not
   apply.

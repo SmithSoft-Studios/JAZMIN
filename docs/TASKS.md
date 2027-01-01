@@ -163,8 +163,10 @@ binding's `reader.versions()`, `jazmin.open(..., as_of=k)` and `note=` on write/
 options (`java/src/test/java/za/co/smithsoft/jazmin/VersionsTest.java`, reading the same cross-language fixtures;
 USER-GUIDE §29). **CLI built:** a `jazmin versions` command and an `--as-of N` option on the read commands
 (`inspect`/`schema`/`query`/`get`/`count`/`versions`), JSON built in the core (`jazmin::describe::versions`) so the
-tool and the libraries agree (`rust/jazmin-cli/tests/cli.rs`, USER-GUIDE §25). **Still to do:** the Go/Swift/C++
-bindings, and a cross-language conformance level (deferred until the bindings implement the feature, so every
+tool and the libraries agree (`rust/jazmin-cli/tests/cli.rs`, USER-GUIDE §25). **Go built:** `reader.Versions()` →
+`[]FileVersion`, a typed `WithAsOf(k)` open option (and the `"asOf"` JSON its `WithOpenOptions` already carried);
+`go/versions_test.go` reads the cross-language fixtures and the old `js-appended.jzm` by scan. **Still to do:** the
+Swift/C++ bindings, and a cross-language conformance level (deferred until the bindings implement the feature, so every
 conformance runner passes it). Two parity follow-ups (see "Keeping the libraries in step"): the browser reader's `versions()`/`asOf`, and a
 `note` on the JS/.NET/Python group-commit/transaction writers.
 **#670 native
