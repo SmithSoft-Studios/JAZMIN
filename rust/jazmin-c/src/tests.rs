@@ -188,6 +188,16 @@ fn text_that_is_wrong_is_refused_by_name_and_never_repeated() {
         c"{\"accessState\":\"\"}",
         "options_json: accessState is not a folder, or false to keep no record",
     );
+    // A non-number asOf must be refused by name, not fall through to the accessState arms ("2" would set the
+    // access-state folder and open the newest version; false would turn the record off).
+    refused(
+        c"{\"asOf\":\"2\"}",
+        "options_json: asOf is not a version number: a whole number from 0",
+    );
+    refused(
+        c"{\"asOf\":false}",
+        "options_json: asOf is not a version number: a whole number from 0",
+    );
     let (status, message) = open_with("js-key.jzm", Some(c"jzk1-\xff\xfe"), None).unwrap_err();
     assert_eq!((status, message.as_str()), (JAZMIN_VALIDATION, "key is not UTF-8 text"));
     let (status, message) = open_with("js-key.jzm", Some(c"jzk1-not-a-real-key"), None).unwrap_err();

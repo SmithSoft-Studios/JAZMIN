@@ -103,7 +103,7 @@ export class JazminReaderCache {
   }
 
   /** The entry's id: the path and an HMAC of what the reader was opened with; null for a key that can't be read. */
-  #id(where, { key, password, unlockToken, table, priority = 'balanced' }) {
+  #id(where, { key, password, unlockToken, table, priority = 'balanced', asOf }) {
     let keyText = null;
     if (key !== undefined && key !== null) {
       try {
@@ -113,7 +113,7 @@ export class JazminReaderCache {
       }
     }
     const mac = crypto.createHmac('sha256', this.#secret)
-      .update(JSON.stringify([keyText, password ?? null, unlockToken ?? null, table ?? null, priority]))
+      .update(JSON.stringify([keyText, password ?? null, unlockToken ?? null, table ?? null, priority, asOf ?? null]))
       .digest('base64url');
     return `${where}\n${mac}`;
   }

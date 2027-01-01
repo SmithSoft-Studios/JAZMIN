@@ -2,6 +2,7 @@ package jazmin
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -12,6 +13,26 @@ func liveRows(v FileVersion) uint64 {
 		n += t.Rows
 	}
 	return n
+}
+
+// When WithAsOf is combined with WithOpenOptions, the raw JSON is merged into one object. That merge must validate
+// the input as the C library would, rather than panic (a JSON null nils the map) or silently drop part of it.
+func TestOpenJSONWithAsOfRejectsBadOpenOptions(t *testing.T) {
+	for _, raw := range []string{"null", "[1]", `{"now":1}{"now":2}`} {
+		o := collect([]Option{WithOpenOptions(raw), WithAsOf(1)})
+		if _, err := o.openJSON(); err == nil {
+			t.Errorf("WithOpenOptions(%q) with WithAsOf should be refused, got no error", raw)
+		}
+	}
+	// A single well-formed object merges cleanly and carries asOf.
+	o := collect([]Option{WithOpenOptions(`{"now":5}`), WithAsOf(2)})
+	got, err := o.openJSON()
+	if err != nil {
+		t.Fatalf("a valid object should merge: %v", err)
+	}
+	if !strings.Contains(got, `"asOf":2`) || !strings.Contains(got, `"now":5`) {
+		t.Errorf("merged options missing fields: %s", got)
+	}
 }
 
 // The cross-library fixtures carry three versions (spec 11.3): v0 "first write" {1,2,3}, +"added east africa" {4,5},

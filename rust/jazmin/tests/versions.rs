@@ -66,6 +66,35 @@ fn count(path: &Path, as_of: Option<u64>, key: Option<&str>) -> u64 {
 }
 
 #[test]
+fn an_as_of_reader_is_a_fixed_snapshot() {
+    let folder = Folder::new();
+    let path = folder.0.join("v.jzm");
+    create(&path, &[row(1, "ZA"), row(2, "BW")], WriteOptions::default()); // version 0: 2 rows
+    let reader = Reader::open_path_with(
+        &path,
+        &OpenOptions {
+            as_of: Some(0),
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(reader.table(None).unwrap().count(None).unwrap(), 2);
+    append(
+        &path,
+        &Append {
+            insert: vec![row(3, "NA")],
+            ..Append::default()
+        },
+    )
+    .unwrap(); // version 1: 3 rows
+               // A reader pinned to an earlier version is a fixed snapshot: it never reports changed, and refresh hands back the
+               // same version rather than rescanning to it on every append (or failing after a compaction).
+    assert!(!reader.changed().unwrap());
+    let refreshed = reader.refresh().unwrap();
+    assert_eq!(refreshed.table(None).unwrap().count(None).unwrap(), 2);
+}
+
+#[test]
 fn a_new_file_has_one_version() {
     let folder = Folder::new();
     let path = folder.0.join("v.jzm");

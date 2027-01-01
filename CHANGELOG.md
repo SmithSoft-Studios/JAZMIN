@@ -873,6 +873,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   on the same reader is seen at once. New tests in `js/test/server.test.js`, `dotnet/tests/.../AspNetCoreTests.cs` and
   `python/tests/test_server.py`.
 
+### Fixed
+- **File versions, pre-release hardening (`#305` item 3).** The reader cache now makes the version a reader opened
+  (the `as_of` / `asOf` / `AsOf` option) part of its cache key, so an as-of reader and a newest-version reader of the
+  same file and key are never handed out for one another (Rust, JavaScript and .NET). A reader opened as of an earlier
+  version is a fixed snapshot: it no longer reports itself changed after every append, nor rescans to its version on
+  `refresh()`. The C interface refuses a non-number `asOf` in `options_json` by name, instead of letting `"2"` set the
+  access-state folder (and open the newest version) or `false` turn the access-state record off; the Go module
+  validates `WithOpenOptions` when it is combined with `WithAsOf` (a JSON null, a non-object or trailing data is
+  refused, not a panic or a silent drop). Reading a damaged file is hardened too: a header `previous` near `u64::MAX`,
+  and a zero-length-header trailer, are rejected cleanly rather than overflowing the bounds check or standing in for a
+  version chain.
+
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
 is written. No change to the file format.

@@ -260,6 +260,10 @@ impl JazminReaderCache {
         }
         field(&mut message, options.password.as_deref().map(str::as_bytes));
         field(&mut message, options.unlock_token.as_deref().map(str::as_bytes));
+        // The version a reader opened as of (spec 11.3) is part of its identity: an as-of reader and a newest-version
+        // reader of the same file with the same key must never share a cache entry.
+        let as_of = options.as_of.map(u64::to_le_bytes);
+        field(&mut message, as_of.as_ref().map(<[u8; 8]>::as_slice));
         let tag = crypto::hmac_sha256(&self.inner.secret, &message);
         let mut id = where_.to_string_lossy().into_owned();
         id.push('\n');
@@ -541,6 +545,35 @@ mod tests {
         let fresh = cache.open(&path, &plain_options()).unwrap();
         assert_eq!(count(fresh.reader()), 6);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn an_as_of_open_is_a_separate_entry_from_the_newest() {
+        let folder = Folder::new();
+        let path = folder.join("f.jzm");
+        write_plain(&path, 3);
+        append(
+            &path,
+            &Append {
+                insert: (3..6).map(row).collect(),
+                ..Append::default()
+            },
+        )
+        .unwrap(); // version 0 had 3 rows; version 1 has 6
+        let cache = JazminReaderCache::new(10).unwrap();
+        // Cache the newest version.
+        assert_eq!(count(cache.open(&path, &plain_options()).unwrap().reader()), 6);
+        assert_eq!(cache.len(), 1);
+        // Opening as of version 0 must not be served the cached newest reader: it is its own entry, at 3 rows.
+        let as_of_0 = OpenOptions {
+            as_of: Some(0),
+            ..plain_options()
+        };
+        assert_eq!(count(cache.open(&path, &as_of_0).unwrap().reader()), 3);
+        assert_eq!(cache.len(), 2);
+        // The newest open still gets the newest, and the as-of entry is still there.
+        assert_eq!(count(cache.open(&path, &plain_options()).unwrap().reader()), 6);
+        assert_eq!(cache.len(), 2);
     }
 
     #[test]
