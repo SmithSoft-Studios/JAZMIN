@@ -66,9 +66,11 @@ fn file(p: &Parsed) -> Result<&str, Fail> {
     }
 }
 
-/// Opens the file at the command's `<file>` with the key, password and unlock token given.
+/// Opens the file at the command's `<file>` with the key, password and unlock token given, and — when `--as-of N` is
+/// passed — as of an earlier version (spec 11.3), seeing only what that version held.
 fn open(p: &Parsed) -> Result<Reader, Fail> {
-    let options = secret::open_options(p)?;
+    let mut options = secret::open_options(p)?;
+    options.as_of = whole(p, "as-of")?;
     Ok(Reader::open_path_with(file(p)?, &options)?)
 }
 
@@ -91,14 +93,24 @@ fn whole(p: &Parsed, name: &str) -> Result<Option<u64>, Fail> {
 }
 
 pub fn inspect(args: &[String]) -> Result<(), Fail> {
-    let p = parse(args, &[], &["what"])?;
+    let p = parse(args, &[], &["what", "as-of"])?;
     let reader = open(&p)?;
     print(&describe::describe(&reader, p.opt("what").unwrap_or("file"))?);
     Ok(())
 }
 
+/// The file's versions, newest first (spec 11.3), as a JSON array: each version's number (0 is the full write, k the
+/// file after k appends), when it was written, its note and each table's live row count — the same JSON the libraries
+/// give. With `--as-of N`, the versions up to N (the file opened as of that version).
+pub fn versions(args: &[String]) -> Result<(), Fail> {
+    let p = parse(args, &[], &["as-of"])?;
+    let reader = open(&p)?;
+    print(&describe::versions(&reader)?);
+    Ok(())
+}
+
 pub fn schema(args: &[String]) -> Result<(), Fail> {
-    let p = parse(args, &[], &["table"])?;
+    let p = parse(args, &[], &["table", "as-of"])?;
     let reader = open(&p)?;
     print(&reader.table(p.opt("table"))?.json_schema());
     Ok(())
@@ -119,6 +131,7 @@ pub fn query(args: &[String]) -> Result<(), Fail> {
             "shape",
             "shape-file",
             "root",
+            "as-of",
         ],
     )?;
     let reader = open(&p)?;
@@ -184,7 +197,7 @@ fn query_shape(reader: &Reader, p: &Parsed) -> Result<(), Fail> {
 /// windowed query (the N-th row in the table's order, counting from 0, deleted rows skipped), for scripts that want a
 /// single row without an array.
 pub fn get_row(args: &[String]) -> Result<(), Fail> {
-    let p = parse(args, &[], &["row", "table", "select"])?;
+    let p = parse(args, &[], &["row", "table", "select", "as-of"])?;
     let reader = open(&p)?;
     let table = reader.table(p.opt("table"))?;
     let n = whole(&p, "row")?.ok_or_else(|| Fail::Usage("get needs --row N (the row's position, from 0)".to_owned()))?;
@@ -202,7 +215,7 @@ pub fn get_row(args: &[String]) -> Result<(), Fail> {
 }
 
 pub fn count(args: &[String]) -> Result<(), Fail> {
-    let p = parse(args, &[], &["filter", "table"])?;
+    let p = parse(args, &[], &["filter", "table", "as-of"])?;
     let reader = open(&p)?;
     let n = reader.table(p.opt("table"))?.count(filter(&p)?.as_ref())?;
     print(&Json::Object(vec![("count".to_owned(), Json::Number(n.to_string()))]));

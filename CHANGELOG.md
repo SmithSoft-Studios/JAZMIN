@@ -27,9 +27,10 @@ numbers: their releases are under "Python package" and "Java library" headings.
   (`reader.versions()` → `List<Version>`, the `OpenOptions.asOf(k)` open option, and a `note` on the create, append
   and compact options) now matches them as well, reading the same cross-language fixtures; this also taught the C
   binding's `jazmin_compact` the `"note"` option (the core already wrote a compaction's note, as JavaScript and .NET
-  already set it), so a compaction's note now works through the C interface too. The remaining bindings
-  (Go, Swift, C++), the command-line tool (`jazmin versions`, `--as-of`) and a cross-language conformance level
-  follow in later slices. Design: `docs/design/versions.md`.
+  already set it), so a compaction's note now works through the C interface too. The command-line tool now has a
+  `jazmin versions` command and an `--as-of N` option on its read commands (`inspect`, `schema`, `query`, `get`,
+  `count`, `versions`), printing the same JSON the libraries give. The remaining language bindings (Go, Swift, C++)
+  and a cross-language conformance level follow in later slices. Design: `docs/design/versions.md`.
 - **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
   `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
   the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is

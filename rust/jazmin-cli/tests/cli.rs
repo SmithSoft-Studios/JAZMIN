@@ -5,6 +5,9 @@ use std::process::Command;
 
 const PLAIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/browser-plain.jzm");
 const ENCRYPTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/browser-files-key.jzm");
+// A cross-library file of three versions (spec 11.3): v0 "first write" 3 rows, +"added east africa", +"added NA,
+// dropped 1"; live row counts 5, 5, 3.
+const VERSIONED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/js-versioned.jzm");
 
 /// Runs `jazmin` with the arguments, returning (stdout, stderr, exit code).
 fn jazmin(args: &[&str]) -> (String, String, i32) {
@@ -71,6 +74,38 @@ fn schema_is_a_json_schema() {
     let (out, _, code) = jazmin(&["schema", PLAIN]);
     assert_eq!(code, 0);
     assert!(out.contains("json-schema.org"), "{out}");
+}
+
+#[test]
+fn versions_lists_the_history_newest_first_with_notes() {
+    let (out, _, code) = jazmin(&["versions", VERSIONED]);
+    assert_eq!(code, 0, "{out}");
+    let (v2, v0) = (out.find("\"version\":2,"), out.find("\"version\":0,"));
+    assert!(v2.is_some() && v0.is_some() && v2 < v0, "newest first: {out}");
+    assert!(out.contains("\"note\":\"first write\""), "{out}");
+    assert!(out.contains("\"note\":\"added NA, dropped 1\""), "{out}");
+}
+
+#[test]
+fn as_of_opens_the_file_as_of_an_earlier_version() {
+    // Newest, the file has five live rows; as of version 0 it had three.
+    let (now, _, code) = jazmin(&["count", VERSIONED]);
+    assert_eq!((code, now.trim()), (0, "{\"count\":5}"), "{now}");
+    let (then, _, code) = jazmin(&["count", VERSIONED, "--as-of", "0"]);
+    assert_eq!((code, then.trim()), (0, "{\"count\":3}"), "{then}");
+}
+
+#[test]
+fn as_of_past_the_newest_version_is_a_validation_error() {
+    let (_, err, code) = jazmin(&["versions", VERSIONED, "--as-of", "9"]);
+    assert_eq!(code, 6, "{err}");
+    assert!(err.contains("\"kind\":\"validation\""), "{err}");
+}
+
+#[test]
+fn as_of_that_is_not_a_number_is_a_usage_error() {
+    let (_, err, code) = jazmin(&["count", VERSIONED, "--as-of", "soon"]);
+    assert_eq!(code, 64, "{err}");
 }
 
 #[test]
