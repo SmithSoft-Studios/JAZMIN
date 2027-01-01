@@ -37,6 +37,7 @@ type native struct {
 	openMemory   func(data []byte, length uint64, key, password, unlockToken, options *byte, out, errOut *uintptr) int32
 	readerFree   func(reader uintptr)
 	describe     func(reader uintptr, what *byte, out *cBuffer, errOut *uintptr) int32
+	versions     func(reader uintptr, out *cBuffer, errOut *uintptr) int32
 	count        func(reader uintptr, table, filterJSON *byte, out *uint64, errOut *uintptr) int32
 	query        func(reader uintptr, table, queryJSON *byte, out, errOut *uintptr) int32
 	streamNext   func(stream uintptr, out *cBuffer, errOut *uintptr) int32
@@ -127,6 +128,7 @@ func load() (*native, error) {
 	purego.RegisterLibFunc(&n.openMemory, handle, "jazmin_open_memory")
 	purego.RegisterLibFunc(&n.readerFree, handle, "jazmin_reader_free")
 	purego.RegisterLibFunc(&n.describe, handle, "jazmin_describe")
+	purego.RegisterLibFunc(&n.versions, handle, "jazmin_versions")
 	purego.RegisterLibFunc(&n.count, handle, "jazmin_count")
 	purego.RegisterLibFunc(&n.query, handle, "jazmin_query")
 	purego.RegisterLibFunc(&n.streamNext, handle, "jazmin_stream_next")

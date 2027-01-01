@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+	"strings"
 )
 
 // errClosed is returned when a Reader is used after Close.
@@ -23,6 +24,29 @@ type options struct {
 	password    string
 	unlockToken string
 	optionsJSON string
+	asOf        *uint64
+}
+
+// openJSON is the open-options JSON actually passed to the C call: the raw WithOpenOptions JSON, with "asOf" added
+// when WithAsOf was given (merged with a number-preserving decoder, so a large "now" in the raw JSON is not rounded).
+func (o *options) openJSON() (string, error) {
+	if o.asOf == nil {
+		return o.optionsJSON, nil
+	}
+	m := map[string]any{}
+	if o.optionsJSON != "" {
+		dec := json.NewDecoder(strings.NewReader(o.optionsJSON))
+		dec.UseNumber()
+		if err := dec.Decode(&m); err != nil {
+			return "", &Error{Code: statusValidation, Message: "jazmin: WithOpenOptions is not valid JSON: " + err.Error()}
+		}
+	}
+	m["asOf"] = *o.asOf
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", &Error{Code: statusValidation, Message: "jazmin: the open options could not be encoded: " + err.Error()}
+	}
+	return string(b), nil
 }
 
 // Option configures Open.
@@ -42,6 +66,12 @@ func WithOpenOptions(optionsJSON string) Option {
 	return func(o *options) { o.optionsJSON = optionsJSON }
 }
 
+// WithAsOf opens the file as of an earlier version (spec 11.3): version 0 is the full write, k the file after k
+// appends (see Reader.Versions). Only what that version held is seen. A version past the newest is a validation error.
+func WithAsOf(version uint64) Option {
+	return func(o *options) { o.asOf = &version }
+}
+
 func collect(opts []Option) options {
 	var o options
 	for _, opt := range opts {
@@ -58,6 +88,10 @@ func Open(path string, opts ...Option) (*Reader, error) {
 		return nil, err
 	}
 	o := collect(opts)
+	optionsJSON, err := o.openJSON()
+	if err != nil {
+		return nil, err
+	}
 	cs := &cstrings{}
 	var handle, errPtr uintptr
 	status := n.openPath(
@@ -65,7 +99,7 @@ func Open(path string, opts ...Option) (*Reader, error) {
 		cs.opt(o.key, o.key != ""),
 		cs.opt(o.password, o.password != ""),
 		cs.opt(o.unlockToken, o.unlockToken != ""),
-		cs.opt(o.optionsJSON, o.optionsJSON != ""),
+		cs.opt(optionsJSON, optionsJSON != ""),
 		&handle, &errPtr)
 	cs.keepAlive()
 	if err := n.check(status, errPtr); err != nil {
@@ -81,6 +115,10 @@ func OpenBytes(data []byte, opts ...Option) (*Reader, error) {
 		return nil, err
 	}
 	o := collect(opts)
+	optionsJSON, err := o.openJSON()
+	if err != nil {
+		return nil, err
+	}
 	cs := &cstrings{}
 	var handle, errPtr uintptr
 	status := n.openMemory(
@@ -88,7 +126,7 @@ func OpenBytes(data []byte, opts ...Option) (*Reader, error) {
 		cs.opt(o.key, o.key != ""),
 		cs.opt(o.password, o.password != ""),
 		cs.opt(o.unlockToken, o.unlockToken != ""),
-		cs.opt(o.optionsJSON, o.optionsJSON != ""),
+		cs.opt(optionsJSON, optionsJSON != ""),
 		&handle, &errPtr)
 	cs.keepAlive()
 	runtime.KeepAlive(data)
@@ -136,6 +174,42 @@ func (r *Reader) describeRaw(what string) ([]byte, error) {
 // is the low-level view, the same JSON every binding returns.
 func (r *Reader) DescribeJSON(what string) ([]byte, error) {
 	return r.describeRaw(what)
+}
+
+// versionsRaw calls jazmin_versions and returns the JSON bytes.
+func (r *Reader) versionsRaw() ([]byte, error) {
+	if r.handle == 0 {
+		return nil, errClosed
+	}
+	var buf cBuffer
+	var errPtr uintptr
+	status := r.n.versions(r.handle, &buf, &errPtr)
+	if err := r.n.check(status, errPtr); err != nil {
+		return nil, err
+	}
+	return r.n.takeBytes(&buf), nil
+}
+
+// VersionsJSON returns the file's versions (spec 11.3) as raw JSON, newest first — the same JSON every binding
+// returns. Programs that want typed values use Versions.
+func (r *Reader) VersionsJSON() ([]byte, error) {
+	return r.versionsRaw()
+}
+
+// Versions lists the file's versions (spec 11.3), newest first: each with its number (0 is the full write, k the file
+// after k appends), when it was written, its note (nil when none) and each table's live row count. An append-only
+// file keeps its history, so this walks it; a file written before versions enumerates by the backward trailer scan.
+// Open the file as of an earlier version with WithAsOf. A shared file needs the owner key.
+func (r *Reader) Versions() ([]Version, error) {
+	raw, err := r.versionsRaw()
+	if err != nil {
+		return nil, err
+	}
+	var versions []Version
+	if err := json.Unmarshal(raw, &versions); err != nil {
+		return nil, &Error{Code: statusInternal, Message: "jazmin: the versions list was not valid JSON: " + err.Error()}
+	}
+	return versions, nil
 }
 
 // ReadWhole, as the end of ReadFile, reads a stored file to its end.
@@ -291,6 +365,24 @@ func (r *Reader) Verify() (map[string]any, error) {
 		return nil, &Error{Code: statusInternal, Message: "jazmin: the verify result was not valid JSON: " + err.Error()}
 	}
 	return out, nil
+}
+
+// Version is one version a file holds (spec 11.3), as Reader.Versions reports it.
+type Version struct {
+	// Version is the version number: 0 is the full write, k the file after k appends.
+	Version uint64 `json:"version"`
+	// WrittenAt is when this version was written, as ISO 8601 text (the same form FileDescription uses).
+	WrittenAt string `json:"writtenAt"`
+	// Note is the note given for this version, or nil when it has none.
+	Note *string `json:"note"`
+	// Rows is each table's live row count at this version (deleted rows excluded), in the file's table order.
+	Rows []VersionTable `json:"rows"`
+}
+
+// VersionTable is a table's live row count at a version.
+type VersionTable struct {
+	Table string `json:"table"`
+	Rows  uint64 `json:"rows"`
 }
 
 // FileDescription is what the "file" view of jazmin_describe reports. Members the file has nothing to say about are
