@@ -30,6 +30,15 @@ final class Handle implements Runnable {
         return freed.get();
     }
 
+    /**
+     * Marks the handle freed without calling the free function, so a borrowed view ({@link JazminReader} of a
+     * {@link JazminReaderLease}) can be shut off when its owner frees the underlying object. Calling it more than once
+     * does nothing further.
+     */
+    void markFreed() {
+        freed.set(true);
+    }
+
     @Override
     public void run() {
         if (freed.compareAndSet(false, true)) {

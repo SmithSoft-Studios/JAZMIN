@@ -57,6 +57,9 @@ public final class JazminReaderLease implements AutoCloseable {
     /** Returns the reader to the cache for the next request. Closing it again does nothing. */
     @Override
     public void close() {
+        // Shut off the borrowed reader first: once the lease is returned the cache may free or reuse it, so a held
+        // reference to reader() must refuse to read rather than reach freed memory.
+        reader.invalidateView();
         cleanable.clean();
     }
 }
