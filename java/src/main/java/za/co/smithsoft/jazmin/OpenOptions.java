@@ -136,6 +136,6 @@ public final class OpenOptions {
     @Override
     public String toString() {
         return "OpenOptions[key=" + key + ", password=" + password + ", unlockToken=" + unlockToken + ", now=" + now
-                + ", accessState=" + (noAccessState ? "none" : accessState) + ", asOf=" + asOf + "]";
+                + ", accessState=" + (noAccessState ? "none" : accessState) + "]";
     }
 }
