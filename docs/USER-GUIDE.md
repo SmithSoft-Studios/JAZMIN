@@ -8961,6 +8961,10 @@ let csv = try reader.exportCSV().readAll()                         // the rows a
 - **`reader.describe(_:)`** returns the file's JSON for `.file` (the default), `.files`, `.locks`, `.masked`,
   `.access`, `.package` or `.shapes` — the same JSON every binding returns. **`reader.shapeSchema(_:)`** gives the JSON
   Schema for a shape's export, and **`reader.verify()`** checks the whole file and reports what it found as JSON.
+- **`reader.versions()`** lists the file's versions (spec 11.3), newest first, as `[JazminVersion]`: each with its
+  `version` number (0 is the full write, *k* the file after *k* appends), `writtenAt`, `note` (nil when none) and
+  `rows` (each table's live count). Open the file as it was at an earlier version with `OpenOptions(asOf:)`; a version
+  past the newest is a `.validation` error. `reader.versionsJSON()` gives the raw JSON.
 - **Keys, passwords and unlock tokens go in `OpenOptions`** (`key`, `password`, `unlockToken`), never in JSON; `now` and
   `accessState` are the open-time options. Open from a path (`init(path:options:)`) or from bytes
   (`init(data:options:)`).
