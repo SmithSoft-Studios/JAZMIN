@@ -925,6 +925,16 @@ numbers: their releases are under "Python package" and "Java library" headings.
   (after year 9999) raised a raw `ArgumentOutOfRangeException`; it is now refused with a `JazminException` that names
   the column, like the library's other malformed-input errors. A timestamp produced by JAZMIN itself is in
   milliseconds and was never affected.
+- **.NET: damaged columnar and index data, and malformed JSON to import, are refused like the reference.** Three
+  cross-language parity fixes for foreign or damaged input, none of which a file this library writes can reach, and
+  none of which changes what a conforming file holds. A delta-encoded `int` or `datetime` column whose running total
+  carried past 64 bits was added unchecked and wrapped (a datetime wrap could even land back in range and read a
+  silently wrong instant); it is now a checked add that errors, like the Rust core. A row id in an index's postings
+  is at most 2^53 − 1 (it must fit in a double in every implementation); a postings delta that carries past that, or
+  would wrap a signed 64-bit add, is now refused, as the Rust core and JavaScript already do. And malformed JSON given
+  to the importer (bad syntax, trailing data, or nesting too deep) — valid UTF-8 but not valid JSON — leaked a raw
+  `System.Text.Json` exception from both the string and the streaming import paths; it is now wrapped in a
+  `JazminValidationException`, the error type the Rust core and JavaScript give.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

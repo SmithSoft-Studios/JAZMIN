@@ -93,7 +93,8 @@ public sealed class StreamingImportTests : IDisposable
         var input = File("broken.json", """[ {"a": 1}, {"a": 2}, {"a": """);
         var output = Path.Combine(_dir, "broken.jzm");
         var columns = new[] { new JazminColumn("a", JazminType.Int) };
-        Assert.ThrowsAny<JsonException>(() => JazminConvert.FromJsonFile(input, output, columns: columns));
+        // Malformed JSON is refused as a JazminException (not a raw System.Text.Json exception), and no file is left.
+        Assert.ThrowsAny<JazminException>(() => JazminConvert.FromJsonFile(input, output, columns: columns));
         Assert.False(System.IO.File.Exists(output));
     }
 

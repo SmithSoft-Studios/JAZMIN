@@ -33,6 +33,21 @@ internal static class Columnar
         return n;
     }
 
+    /// <summary>Adds a delta to the running total of a delta-encoded int or datetime column. Overflowing 64 bits is
+    /// damage - the Rust core errors with a checked add; this does the same instead of wrapping (an unchecked wrap of
+    /// a datetime can even land back in range and read a silently wrong instant).</summary>
+    internal static long DeltaAdd(long previous, long delta, int ordinal)
+    {
+        try
+        {
+            return checked(previous + delta);
+        }
+        catch (OverflowException)
+        {
+            throw new JazminFormatException($"Chunk {ordinal}: a delta-encoded value overflows 64 bits");
+        }
+    }
+
     /// <summary>Scale (0..15) at which m / 10^s gives exactly v's bits, or -1 (always for -0, NaN, infinities).</summary>
     internal static int ScaleOf(double v, out long mantissa)
     {
@@ -294,7 +309,7 @@ internal static class Columnar
                         var r = NextRow();
                         if (r > last) break;
                         var d = reader.VarInt();
-                        previous = i == 0 ? d : unchecked(previous + d);
+                        previous = i == 0 ? d : DeltaAdd(previous, d, ordinal);
                         longs[r] = previous;
                     }
                     break;
@@ -454,7 +469,7 @@ internal static partial class ColumnarRange
                 {
                     if (IsNull(r)) continue;
                     var d = reader.VarInt();
-                    previous = first ? d : unchecked(previous + d);
+                    previous = first ? d : Columnar.DeltaAdd(previous, d, ordinal);
                     first = false;
                     if (r >= from) longs[r - from] = previous;
                 }
