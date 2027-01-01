@@ -29,16 +29,25 @@ _SANDBOX = "sandbox allow-scripts allow-downloads allow-popups"
 
 
 def _is_https_origin(origin: Any) -> bool:
-    """A clean https origin, as the JavaScript reader keeps them (``new URL(o).origin === o``): exactly
-    ``https://host[:port]``, with no path, query or fragment."""
+    """A clean https origin, as the JavaScript and .NET readers keep them (``new URL(o).origin === o``): exactly
+    ``https://host[:port]``, with no path, query, fragment or userinfo, a lower-case host, and no explicitly written
+    default port (``:443``), which the URL origin drops. A crafted file can hold any string here, so every consumer
+    (the document CSP and the render allow-list) filters through this, keeping them in step with the other libraries."""
     if not isinstance(origin, str):
         return False
     try:
         parts = urlsplit(origin)
     except ValueError:
         return False
-    return (parts.scheme == "https" and parts.netloc != "" and parts.path == "" and parts.query == ""
-            and parts.fragment == "" and origin == f"https://{parts.netloc}")
+    if not (parts.scheme == "https" and parts.netloc != "" and parts.path == "" and parts.query == ""
+            and parts.fragment == "" and origin == f"https://{parts.netloc}"):
+        return False
+    if "@" in parts.netloc or parts.netloc != parts.netloc.lower():
+        return False
+    try:
+        return parts.port != 443
+    except ValueError:
+        return False
 
 
 def document_policy(settings: Optional[dict] = None, *, self_origin: Optional[str] = None) -> str:

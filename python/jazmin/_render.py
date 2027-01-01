@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from ._core import JazminValidationError, Reader
 from ._core import open as _open_file
-from ._server import file_handler
+from ._server import _is_https_origin, file_handler
 
 # The origin a document has when rendered here: requests to it are answered from the file (.invalid never resolves).
 ORIGIN = "https://jazmin.invalid"
@@ -35,6 +35,14 @@ _MAX_SAFE_INT = (1 << 53) - 1
 
 _PDF_FORMATS = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "Letter", "Legal", "Tabloid", "Ledger"]
 _CSS_LENGTH = re.compile(r"^(?:0|\d+(?:\.\d+)?(?:px|in|cm|mm))$")
+
+
+def clean_origins(settings: dict) -> set:
+    """A document's allowed origins, kept to clean https origins only (``_is_https_origin``), exactly as the document
+    CSP (``document_policy``) and the JavaScript/.NET readers keep them. The returned set is both the rendered page's
+    boot ``allowedOrigins`` and the render route interceptor's allow-list (the page's real network boundary), so a
+    crafted or non-conformant file cannot widen either past what the CSP already permits."""
+    return {o for o in (settings.get("allowedOrigins") or []) if _is_https_origin(o)}
 
 
 def encode_value(type: str, v: Any) -> Any:
@@ -361,7 +369,7 @@ def _render_document(options: dict, what: str, capture: Callable) -> bytes:
         handle = file_handler(reader, origin=ORIGIN, sandbox=False)
         if handle(page_path, method="HEAD").status != 200:
             raise JazminValidationError(f"No page '{page_path}' is visible with this key")
-        allowed = set(settings.get("allowedOrigins") or [])
+        allowed = clean_origins(settings)
         tables = document_tables(reader, options.get("filter"), options.get("table_filters"), opened)
         main = tables[reader.name]
         boot = build_boot(reader, tables, main, allowed)

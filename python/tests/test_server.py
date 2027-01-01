@@ -83,9 +83,13 @@ class Policy(unittest.TestCase):
 
     def test_only_clean_https_origins_reach_the_policy(self):
         # Defence in depth: a stray entry (http, a bare word, '*', or a ';' that would inject a directive) is dropped.
+        # Also the not-quite-normalised forms the JavaScript/.NET readers reject (new URL(o).origin === o): an
+        # explicit default port (:443, which the URL origin drops), a mixed-case host, and userinfo.
         policy = jazmin.document_policy(
             {"allowedOrigins": ["https://api.example.com", "http://plain.example", "*", "evil",
-                                "https://a.example; script-src https://attacker.example *", "https://b.example"]},
+                                "https://a.example; script-src https://attacker.example *",
+                                "https://b.example:443", "https://B.Example.com", "https://user@host.example",
+                                "https://b.example"]},
             self_origin="'self'",
         )
         script = [d for d in policy.split("; ") if d.startswith("script-src")]
@@ -93,6 +97,9 @@ class Policy(unittest.TestCase):
         self.assertNotIn("http://plain.example", policy)
         self.assertNotIn("attacker", policy)
         self.assertNotIn(" *", policy)
+        self.assertNotIn(":443", policy)
+        self.assertNotIn("B.Example", policy)
+        self.assertNotIn("user@", policy)
 
 
 class Handler(unittest.TestCase):

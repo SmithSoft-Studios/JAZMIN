@@ -24,6 +24,7 @@ from jazmin._render import (
     _compare_values,
     build_boot,
     check_page_settings,
+    clean_origins,
     document_tables,
     encode_value,
     handle_call,
@@ -40,6 +41,24 @@ except ImportError:  # the caller supplies the browser, so playwright is only a 
 
 FIXTURES = Path(__file__).resolve().parents[2] / "spec" / "fixtures"
 SECRETS = json.loads((FIXTURES / "keys.json").read_text(encoding="utf-8"))  # made up, and published on purpose
+
+
+class CleanOrigins(unittest.TestCase):
+    def test_only_clean_https_origins_reach_the_render_allow_list(self):
+        # clean_origins is both the rendered page's boot allowedOrigins and the route interceptor's allow-list (the
+        # page's real network boundary). A crafted/non-conformant file must not widen it past the document CSP: only
+        # clean https origins survive, exactly as document_policy and the JavaScript/.NET readers keep them.
+        settings = {"allowedOrigins": [
+            "https://api.example.com", "https://b.example",      # clean: kept
+            "http://plain.example", "*", "evil", "",             # not https / not an origin: dropped
+            "https://a.example; script-src https://attacker *",  # would inject a directive: dropped
+            "https://b.example:443", "https://B.Example.com", "https://user@host.example",  # not normalised: dropped
+        ]}
+        self.assertEqual(clean_origins(settings), {"https://api.example.com", "https://b.example"})
+
+    def test_missing_or_non_list_allowed_origins_is_empty(self):
+        self.assertEqual(clean_origins({}), set())
+        self.assertEqual(clean_origins({"allowedOrigins": None}), set())
 
 
 class EncodeValue(unittest.TestCase):

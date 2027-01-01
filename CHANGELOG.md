@@ -899,6 +899,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   silently weakening a password-derived key to near the minimum cost instead of failing. The tool now rejects a value
   that does not fit (a clean usage error), and a spec's `kdfIterations` must be a whole number in range. Library
   behaviour is unchanged; this was only the command-line tool's option parsing.
+- **Python: the server-side renderer keeps only clean https `allowedOrigins`.** When `render_pdf`/`render_image`
+  renders a document, the page's network requests are gated two ways: the document's Content-Security-Policy (already
+  built from clean https origins only) and the render route interceptor's allow-list. The interceptor's allow-list was
+  built from the file's `allowedOrigins` verbatim, so a crafted or non-conformant file could list an `http://` or
+  loopback origin that the CSP dropped but the interceptor still let a page reach by a top-level navigation. It now
+  uses the same clean-https filter as the CSP (and as the JavaScript and .NET readers), so the interceptor can never be
+  wider than the policy. The origin check also now matches `new URL(o).origin === o` exactly, rejecting a written-out
+  default port (`:443`), a mixed-case host and userinfo — the few forms Python accepted but JavaScript/.NET dropped.
+  A conformant writer never emits these, so written files are unaffected.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it
