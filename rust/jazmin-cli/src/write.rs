@@ -544,11 +544,22 @@ fn stored_bytes(content: &Json) -> Result<Vec<u8>, Fail> {
     let size = content
         .get("size")
         .and_then(Json::as_f64)
-        .ok_or_else(|| Fail::Usage("a repeated stored file has a 'size'".to_owned()))? as usize;
+        .ok_or_else(|| Fail::Usage("a repeated stored file has a 'size'".to_owned()))?;
+    if !(size.is_finite() && size >= 0.0 && size.fract() == 0.0) {
+        return Err(Fail::Usage("a repeated stored file's 'size' is a whole number of bytes".to_owned()));
+    }
+    let size = size as usize;
     if unit.is_empty() {
         return Err(Fail::Usage("a repeated stored file's unit is not empty".to_owned()));
     }
-    Ok((0..size).map(|i| unit[i % unit.len()]).collect())
+    // Try to reserve first, so an unreasonable size is a clean usage error instead of an allocation abort that would
+    // bypass the exit-code contract.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| Fail::Usage(format!("a repeated stored file of {size} bytes is too large to hold in memory")))?;
+    bytes.extend((0..size).map(|i| unit[i % unit.len()]));
+    Ok(bytes)
 }
 
 /// The members of a JSON object, or none.
