@@ -2951,7 +2951,10 @@ fn check_part(column: &Column, value: &Value) -> std::result::Result<(), (Vec<St
     }
     match (column.column_type, value) {
         (Type::Bool, Value::Bool(_)) | (Type::Int, Value::Int(_)) | (Type::Float, Value::Float(_)) => Ok(()),
-        (Type::String, Value::String(_)) | (Type::Binary, Value::Binary(_)) | (Type::Json, Value::Json(_)) => Ok(()),
+        (Type::String, Value::String(_)) | (Type::Binary, Value::Binary(_)) => Ok(()),
+        // The JSON literal null is a null cell (spec 5.1), never a stored `json` value.
+        (Type::Json, Value::Json(Json::Null)) => wrong("the JSON literal null is a null cell, not a json value"),
+        (Type::Json, Value::Json(_)) => Ok(()),
         (Type::DateTime, Value::DateTime(ms)) if (-MAX_DATE_MS..=MAX_DATE_MS).contains(ms) => Ok(()),
         (Type::DateTime, Value::DateTime(_)) => wrong("the datetime is out of range"),
         (Type::Decimal, Value::Decimal(text)) if is_decimal_text(text) => Ok(()),
@@ -7002,5 +7005,27 @@ mod tests {
             Err(Error::Format(message)) => assert!(message.contains("lock 'board'"), "{message}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The JSON literal `null` is a null cell (spec 5.1), not a `json` value. The writer refuses it, so no file
+    /// holds a `json` cell that reads back differently across implementations.
+    #[test]
+    fn a_json_column_refuses_the_literal_null() {
+        let column = Column {
+            name: "doc".into(),
+            column_type: Type::Json,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        };
+        match check(&column, &Value::Json(Json::Null)) {
+            Err(Error::Validation(message)) => assert!(message.contains("doc") && message.contains("null"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        // A real JSON value, and a genuine null cell, are both fine.
+        check(&column, &Value::Json(Json::Bool(true))).unwrap();
+        check(&column, &Value::Null).unwrap();
     }
 }
