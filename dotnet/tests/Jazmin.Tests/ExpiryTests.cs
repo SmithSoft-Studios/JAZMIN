@@ -80,6 +80,40 @@ public sealed class ExpiryTests : IDisposable
     }
 
     [Fact]
+    public void AsOf_KeepsTheClockRollbackGuardOnTheNewestVersion()
+    {
+        // A file with an expiring grant, then a later append. Opening as of version 0 must still be refused when the
+        // clock is wound back to before the newest append - even though the key has not yet expired - because the
+        // guard judges against the newest version's write time, not the opened version's (spec 7.7 / 11.3; review F3).
+        var owner = JazminKey.Generate();
+        var bob = owner.CreateAccessKey();
+        var path = Path.Combine(_dir, "versioned-expiry.jzm");
+        using (var writer = JazminWriter.Create(path, Columns, new JazminWriteOptions
+        {
+            Key = owner,
+            Now = T0,
+            Access = new JazminAccessOptions { Grants = [new JazminGrant(bob) { ExpiresIn = TimeSpan.FromDays(20), Label = "bob" }] },
+        }))
+        {
+            writer.WriteValues("A", 1.0);
+            writer.WriteValues("B", 2.0);
+        }
+        JazminFile.Append(path, new JazminAppend
+        {
+            Key = owner,
+            Now = T0.AddDays(10),
+            Insert = [new Dictionary<string, object?> { ["section"] = "C", ["amount"] = 3.0 }],
+        });
+
+        int AsOfZero(DateTimeOffset now) => Read(path, new() { AccessKey = bob, AsOf = 0, Now = now, AccessState = new MemoryStore() });
+        // Clock wound back to one day after version 0 - before version 1 (T0 + 10 days) but inside bob's grant (20 days).
+        var error = Assert.Throws<JazminAccessExpiredException>(() => AsOfZero(T0.AddDays(1)));
+        Assert.Contains("earlier than when this file was written", error.Message);
+        // With an honest clock (after version 1, still inside the grant) the same as-of open is allowed, and sees v0.
+        Assert.Equal(2, AsOfZero(T0.AddDays(11)));
+    }
+
+    [Fact]
     public void ClockRollback_AndTamperedRecord_AreDetected()
     {
         var s = Create();

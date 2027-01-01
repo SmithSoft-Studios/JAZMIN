@@ -158,3 +158,20 @@ test('a grant that has already expired when the file is written gets no key slot
   assert.throws(() => open(file, { key: late, now: T0 - 2 * HOUR }), /not been granted/);
   assert.throws(() => write(null, rows, { columns, key: owner, access: { grants: [{ key: late, mode: 'later' }] } }), /mode must be/);
 });
+
+test('opening as of an earlier version keeps the clock-rollback guard on the newest version', () => {
+  // A file with an expiring grant, then a later append. Opening as of version 0 must still be refused when the clock
+  // is wound back to before the newest append - even though the key has not yet expired - because the guard judges
+  // against the newest version's write time, not the opened version's (spec 7.7 / 11.3; review F3).
+  const owner = JazminKey.generate();
+  const bob = owner.createAccessKey();
+  const file = tmp('versioned-expiry.jzm');
+  write(file, rows, { columns, key: owner, now: T0, access: { grants: [{ key: bob, expiresIn: '20d', label: 'bob' }] } });
+  append(file, { insert: [{ section: 'C', amount: 3 }], key: owner, now: T0 + 10 * DAY });
+
+  const asOfZero = (now) => read(file, { key: bob, asOf: 0, now, accessState: memoryStore() });
+  // Clock wound back to one day after version 0 - before version 1 (T0 + 10 days) but inside bob's grant (T0 + 20 days).
+  assert.throws(() => asOfZero(T0 + DAY), /earlier than when this file was written/);
+  // With an honest clock (after version 1, still inside the grant) the same as-of open is allowed, and sees version 0.
+  assert.equal(asOfZero(T0 + 11 * DAY), 2);
+});

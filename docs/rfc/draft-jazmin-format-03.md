@@ -2878,14 +2878,21 @@ the file after *k* appends, and the newest version's number is its header's
 2. Record the version: its number, its write time (`modified` for an appended
    version, `created` for version 0), its `note` if any, and each table's row
    count.
-3. If the header's `previous` is non-zero, it MUST name a valid trailer (4.2)
-   that lies wholly before this version's header; read that trailer and its
-   header and repeat from step 2.
-4. If `previous` is absent but `append_count` is greater than 0, the older
-   versions were written without `previous`. The reader MUST find the next
-   older valid trailer by the backward scan (11.2) and continue. Files in
-   formats 1.0 … 1.7.x take this path for every version, so enumeration never
-   depends on `previous`.
+3. If the header's `previous` is non-zero, it names the previous version's
+   trailer (4.2). A reader MUST use it only when it both lies wholly before this
+   version's header and names a header whose `append_count` is exactly one less
+   than this version's number. A writer that copies unknown header fields across
+   an append (6.1) can carry a stale `previous` forward — one pointing two or
+   more versions back — so a reader MUST NOT follow `previous` without this
+   check; following a stale pointer would drop a version from the list and
+   attribute its note to the wrong version. When the pointer checks out, read
+   that trailer and its header and repeat from step 2; otherwise reach the
+   previous version by the backward scan (step 4).
+4. If `previous` is absent, zero, or did not check out (step 3), and
+   `append_count` is greater than 0, the reader MUST find the next older valid
+   trailer by the backward scan (11.2) and continue. Files in formats
+   1.0 … 1.7.x take this path for every version, so enumeration never depends on
+   `previous`.
 
 A reader MAY stop once it has the versions requested.
 

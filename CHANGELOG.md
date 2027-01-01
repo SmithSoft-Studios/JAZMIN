@@ -884,6 +884,15 @@ numbers: their releases are under "Python package" and "Java library" headings.
   refused, not a panic or a silent drop). Reading a damaged file is hardened too: a header `previous` near `u64::MAX`,
   and a zero-length-header trailer, are rejected cleanly rather than overflowing the bounds check or standing in for a
   version chain.
+- **File versions, two review follow-ups (`#305` item 3).** Enumerating versions now *validates* each `previous` link
+  before following it: because a writer that preserves unknown header fields can copy `previous` across an append, the
+  reader trusts it only when it points to the version exactly one older (its `append_count` is one less), and otherwise
+  reaches the previous version by the backward trailer scan — a stale pointer no longer drops a version from the list
+  or attributes its note to the wrong one. And opening a file **as of** an earlier version keeps the clock-rollback
+  guard on the *newest* version's write time, so an expiring access key cannot read an old version by winding the
+  system clock back to before the newest append (spec §7.7 / §11.3). No change to what is written. Both fixes are in
+  every surface: the two libraries (JavaScript and .NET) and the Rust core that backs the C, Python, Java, Go, Swift
+  and C++ bindings.
 
 ## 1.8.12 - 2026-12-26 (file format 1.0)
 A security fix in both libraries: a document's allowed origins are now checked when a file is read, not only when it

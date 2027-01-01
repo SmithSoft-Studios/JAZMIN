@@ -397,6 +397,7 @@ public sealed class JazminReader : IDisposable, IIndexProvider
     private long? _deletedVisible;
     private long _validEnd;
     private SectionRef _headerRef = new(0, 0, null); // where the header section is, from the trailer
+    private SectionRef? _newestHeaderRef; // the newest version's header, when AsOf opened an earlier one (spec 7.7)
     private int _cachedOrdinal = -1;
     private object?[][]? _cachedRows;
     private bool[]? _cachedWanted; // the columns the cached chunk decoded (null: all)
@@ -508,7 +509,11 @@ public sealed class JazminReader : IDisposable, IIndexProvider
 #pragma warning disable CS0618 // the clock option is obsolete for callers, still honoured until 2.0
                 var now = options.Now ?? DateTimeOffset.UtcNow;
 #pragma warning restore CS0618
-                ExpiryCheck.Enforce(expires, DateTimeOffset.FromUnixTimeMilliseconds(_header.Modified != 0 ? _header.Modified : _header.Created),
+                // The clock-rollback guard (spec 7.7) judges against the newest version's write time. When AsOf opened
+                // an earlier version, decode the newest header (the file-wide header key reads every version) so an
+                // expiring key cannot read an old version by winding the clock back past its own expiry.
+                var writtenHeader = _newestHeaderRef is { } newestRef && newestRef.Offset != _headerRef.Offset ? VersionHeader(newestRef) : _header;
+                ExpiryCheck.Enforce(expires, DateTimeOffset.FromUnixTimeMilliseconds(writtenHeader.Modified != 0 ? writtenHeader.Modified : writtenHeader.Created),
                     now, _fileId, Convert.ToHexString(OwnerSigning.SlotId(_access.KeySecret)).ToLowerInvariant(),
                     _access.KeySecret, store);
             }
@@ -1030,26 +1035,40 @@ public sealed class JazminReader : IDisposable, IIndexProvider
         var size = _fileBytes;
         var output = new List<JazminVersion>();
         var href = _headerRef;
+        var header = VersionHeader(href);
         while (true)
         {
-            var header = VersionHeader(href);
             var version = header.AppendCount;
             var rows = header.Tables.Select(t => new JazminVersionTable(t.Name, Math.Max(0, t.RowCount - t.DeletedCount))).ToList();
             output.Add(new JazminVersion(version, DateTimeOffset.FromUnixTimeMilliseconds(version == 0 ? header.Created : header.Modified),
                 header.Note.Length == 0 ? null : header.Note, rows));
-            if (header.Previous != 0)
+            if (version == 0) break; // version 0 is the full write: the chain ends here
+            // Find version k-1. Follow `previous` only when it points to an earlier valid trailer whose header really
+            // is version k-1: a writer that preserves unknown header fields copies `previous` (and `note`) across an
+            // append (spec 11.3), so a stale pointer would skip a version and mis-attribute its note. When `previous`
+            // is absent or does not check out, fall back to the backward scan, which always reaches the adjacent
+            // version (and is how files written before versions, formats 1.0 to 1.7.x, enumerate). The candidate
+            // header decoded for the check is reused as the next step's, so each version's header is decoded once.
+            var want = version - 1;
+            SectionRef? nextHref = null;
+            HeaderDef? nextHeader = null;
+            if (header.Previous != 0 && TrailerAt(Read, (long)header.Previous, size) is { } candidate && candidate.Header.Offset < href.Offset)
             {
-                var trailer = TrailerAt(Read, (long)header.Previous, size);
-                if (trailer is null || trailer.Header.Offset >= href.Offset)
-                    throw new JazminFormatException("Version chain: a header's previous does not point to an earlier valid trailer");
-                href = trailer.Header;
+                try
+                {
+                    var candidateHeader = VersionHeader(candidate.Header);
+                    if (candidateHeader.AppendCount == want) { nextHref = candidate.Header; nextHeader = candidateHeader; }
+                }
+                catch (JazminException) { nextHref = null; }
             }
-            else if (version > 0)
+            if (nextHref is null)
             {
-                if (ScanTrailerBelow(Read, size, href.Offset) is { } step) href = step.Trailer.Header; // written without `previous` (spec 11.3)
-                else break;
+                nextHref = ScanTrailerBelow(Read, size, href.Offset)?.Trailer.Header
+                    ?? throw new JazminFormatException("Version chain: the version before an appended version could not be found");
+                nextHeader = VersionHeader(nextHref);
             }
-            else break;
+            href = nextHref;
+            header = nextHeader!;
         }
         return output;
     }
@@ -1152,6 +1171,9 @@ public sealed class JazminReader : IDisposable, IIndexProvider
             while (ScanTrailerBelow(Read, size, chain[^1].Trailer.Header.Offset) is { } step) chain.Add(step);
             var newest = chain.Count - 1;
             if (k > newest || k < 0) throw new JazminValidationException($"No version {k}: the newest version is {newest}");
+            // The newest version's header, kept so the expiring-key clock-rollback guard (spec 7.7) judges against the
+            // newest write time, not the opened version's.
+            _newestHeaderRef = chain[0].Trailer.Header;
             (trailer, _validEnd) = chain[newest - k];
         }
         _headerRef = trailer.Header;
