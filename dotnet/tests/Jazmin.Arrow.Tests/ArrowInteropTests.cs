@@ -226,6 +226,48 @@ public sealed class ArrowInteropTests
         }
     }
 
+    // An Arrow timestamp column of the given unit, holding the raw unit-since-1970 values verbatim (not via
+    // DateTimeOffset, which quantises to 100 ns and caps at year 9999), so a test controls the exact stored integer.
+    private static byte[] TimestampIpc(TimeUnit unit, params long[] values)
+    {
+        var type = new TimestampType(unit, "UTC");
+        var valueBuffer = new ArrowBuffer.Builder<long>().AppendRange(values).Build();
+        var array = new TimestampArray(new ArrayData(type, values.Length, 0, 0, new[] { ArrowBuffer.Empty, valueBuffer }));
+        var schema = new Schema(new[] { new Field("t", type, true) }, null);
+        var batch = new RecordBatch(schema, new IArrowArray[] { array }, values.Length);
+        using var stream = new MemoryStream();
+        using (var writer = new ArrowStreamWriter(stream, schema, leaveOpen: true))
+        {
+            writer.WriteStart();
+            writer.WriteRecordBatch(batch);
+            writer.WriteEnd();
+        }
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void ReadsNanosecondTimestampsWithoutPrecisionLoss()
+    {
+        // A nanosecond timestamp whose millisecond value is not exactly representable as a double. Reading it must use
+        // integer floor division (like the Rust core's div_euclid), not (double) division, which rounds 1.7e18 up
+        // across a millisecond boundary and reads the instant 1 ms too high.
+        var ipc = TimestampIpc(TimeUnit.Nanosecond, 1_699_999_999_999_999_999L);
+        var (_, rows) = JazminArrow.ReadRows(ipc);
+        var at = (DateTime)rows.Single()["t"]!;
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1_699_999_999_999L).UtcDateTime, at);
+    }
+
+    [Fact]
+    public void AForeignTimestampOutOfRangeIsAJazminError()
+    {
+        // A microsecond timestamp whose millisecond value is far past year 9999 (the most .NET's DateTime can hold):
+        // the reader refuses it with a JazminException, not a raw ArgumentOutOfRangeException that escapes the contract.
+        var ipc = TimestampIpc(TimeUnit.Microsecond, 9_000_000_000_000_000_000L);
+        var (_, rows) = JazminArrow.ReadRows(ipc);
+        var error = Assert.Throws<JazminValidationException>(() => rows.ToList());
+        Assert.Contains("out of range", error.Message);
+    }
+
     private static void AssertValueEqual(string column, object? expected, object? actual)
     {
         switch (expected)
