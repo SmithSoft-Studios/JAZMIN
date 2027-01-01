@@ -7,6 +7,13 @@ numbers: their releases are under "Python package" and "Java library" headings.
 ## Unreleased
 
 ### Added
+- **Fuzzing for the core reader.** A cargo-fuzz harness (`rust/jazmin/fuzz`) with two libFuzzer targets: `decode`
+  (opening arbitrary bytes and running every read never panics, hangs or aborts — a malformed file is a clean error,
+  never a crash) and `roundtrip` (a file the library writes reads back exactly as written). It is a standalone package
+  kept out of the `rust/` workspace, so an ordinary build never needs a nightly toolchain or libFuzzer. A portable,
+  stable-Rust floor under it (`rust/jazmin/tests/fuzz_smoke.rs`) runs in the normal test suite on every platform: it
+  reads every fixture, runs a bounded, time-boxed campaign of random fixture mutations, and checks the write→read
+  roundtrip over random rows. No crash was found (200 000 mutated inputs, every published and damaged fixture).
 - **First-class file versions (`#305` item 3, `#675`, work in progress — Rust core, JavaScript, .NET, C, Python and Java).** An append-only file already
   holds its history (every append leaves the earlier versions' bytes in place), so the core now surfaces it. The
   reader lists the versions newest first — `Reader::versions()` → each version's number (0 is the full write, *k*

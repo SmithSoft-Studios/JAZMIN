@@ -1,0 +1,34 @@
+# The cargo-fuzz harness for the jazmin core (see README.md). This is a standalone package: the empty [workspace]
+# table keeps it out of the parent workspace (rust/Cargo.toml), so an ordinary `cargo build`/`cargo test` of the
+# libraries never pulls in libfuzzer-sys or needs a nightly toolchain. Run it with `cargo +nightly fuzz run <target>`.
+[package]
+name = "jazmin-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.jazmin]
+path = ".."
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roundtrip"
+path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+# Standalone: not part of the rust/ workspace.
+[workspace]
