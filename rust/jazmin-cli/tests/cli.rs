@@ -291,6 +291,38 @@ fn create_needs_a_source() {
 }
 
 #[test]
+fn create_rejects_a_kdf_iteration_count_beyond_32_bits() {
+    // 4_294_968_960 = u32::MAX + 1665. The old code cast the parsed u64 to u32, so it silently wrapped to 1664 and
+    // wrote a near-minimum KDF cost: a secret-strength parameter quietly weakened. It must be refused, not truncated.
+    let dir = scratch("kdf-overflow");
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "id\n1\n").unwrap();
+    let jzm = dir.join("out.jzm");
+    let (jzm, csv) = (jzm.to_str().unwrap(), csv.to_str().unwrap());
+
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_jazmin"))
+            .args(args)
+            .env("JZ_PW", "hunter2")
+            .output()
+            .expect("run jazmin");
+        (String::from_utf8_lossy(&output.stderr).into_owned(), output.status.code().unwrap_or(-1))
+    };
+
+    let (err, code) = run(&["create", jzm, "--from", csv, "--password-env", "JZ_PW", "--kdf-iterations", "4294968960"]);
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains("\"kind\":\"usage\""), "{err}");
+    assert!(
+        !std::path::Path::new(jzm).exists(),
+        "no file should be written when the option is refused: {err}"
+    );
+
+    // A value inside the 32-bit range (and the format's accepted 1000..=10_000_000) still works.
+    let (err, code) = run(&["create", jzm, "--from", csv, "--password-env", "JZ_PW", "--kdf-iterations", "250000"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
 fn append_adds_rows() {
     let dir = scratch("append");
     let csv = dir.join("in.csv");
