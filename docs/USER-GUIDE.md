@@ -6839,6 +6839,7 @@ npx @smithsoft-studios/jazmin --help          # or, installed in a project: npx 
 | `jazmin query <file> --filter '<json>' --select a,b --offset n --limit n --format jsonl\|json\|csv` | The matching rows, as JSON lines (the default), a JSON array or CSV |
 | `jazmin query <file> --shape '<name>' \| --shape-file <shape.json> --filter '<json>' --format json\|xml` | The output of an export shape saved in the file (by name) or in a JSON file (section 21), as JSON (the default) or XML; `inspect` lists the saved shapes |
 | `jazmin get <file> --row n [--table T] [--select a,b]` | One row by its position (from 0), as a JSON object; a position past the end is a validation error |
+| `jazmin versions <file>` | The file's versions, newest first (spec 11.3): each version's number (0 the full write, *k* after *k* appends), when it was written, its note and each table's live row count. Any read command takes `--as-of N` to open the file as of version *N* |
 | `jazmin explain <file> --filter '<json>' --analyze` | How the query runs and, with `--analyze`, what it read (section 9.6) |
 | `jazmin advise <file> --column account` | Layout advice for lookups of a column (below) |
 | `jazmin convert <input> <output>` | JSON, JSON Lines, CSV or XML to `.jzm` (`--sorted-by a,b`), or `.jzm` to JSON, CSV or XML (`--filter`) |
@@ -6909,9 +6910,15 @@ jazmin query   <file> [--filter JSON] [--select a,b] [--offset N] [--limit N] [-
 jazmin query   <file> (--shape NAME | --shape-file F) [--format json|xml] [--root R] [--filter JSON] [--pretty] [--table T]
 jazmin get     <file> --row N [--table T] [--select a,b]
 jazmin count   <file> [--filter JSON] [--table T]
+jazmin versions <file>         # the versions the file keeps (spec 11.3)
 jazmin verify  <file>          # who published it, and that it is unchanged
 jazmin check   <file> [--quick] # that every section is intact
 jazmin keygen  [--access]      # a new key, or an access key from an owner key
+
+# Any read command (inspect, schema, query, get, count, versions) takes --as-of N
+# to open the file as it was at version N (spec 11.3); a version past the newest
+# is a validation error.
+jazmin count   <file> --as-of 0   # how many rows the file had when first written
 ```
 
 It prints JSON on stdout, so an agent can parse it directly. Two things differ from the npm tool on purpose:

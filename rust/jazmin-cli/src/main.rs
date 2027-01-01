@@ -1,5 +1,6 @@
 //! The JAZMIN command-line tool (`jazmin`): drives JAZMIN operations from a shell or an agent, over the Rust core
-//! (docs/design/cli.md, #670). The read surface is inspect, schema, query, count, verify, check and keygen; the
+//! (docs/design/cli.md, #670). The read surface is inspect, schema, query, get, count, versions, verify, check and
+//! keygen (and a read command may open the file as of an earlier version with `--as-of`); the
 //! write surface is create, append, compact and convert; the management surface is update (change a shared file's
 //! rows, masks, grants, locks and settings), the change-file flow write-changes / apply-changes, stored files
 //! (put-file / get-file / list-files), the owner's unlock tokens for online keys and locks, and key rotation
@@ -100,6 +101,10 @@ Read commands:
                     One row by its position (from 0), as a JSON object.
   count <file> [--filter JSON] [--table T]
                     How many rows match, as {\"count\": N}.
+  versions <file>   The file's versions, newest first (spec 11.3), as JSON: each
+                    version's number (0 is the full write, k the file after k
+                    appends), when it was written, its note and each table's
+                    live row count.
   verify <file>     Who published the file (its signature) and that it is unchanged.
   check <file> [--quick]
                     That every section is intact, with the key.
@@ -107,6 +112,10 @@ Read commands:
                     A new owner key; an access key from an owner key (--access);
                     or an unlock token for an online key (--unlock-token) or an
                     online lock (--file-unlock-token).
+
+A read command (inspect, schema, query, get, count, versions) may take --as-of N
+to open the file as it was at version N (spec 11.3): 0 is the full write, k the
+file after k appends. A version past the newest is a validation error.
 
 Write commands:
   create <file> (--from DATA | --spec SPEC.json)
@@ -204,6 +213,7 @@ fn run(argv: &[String]) -> Result<(), Fail> {
         "query" => commands::query(rest),
         "get" => commands::get_row(rest),
         "count" => commands::count(rest),
+        "versions" => commands::versions(rest),
         "verify" => commands::verify(rest),
         "check" => commands::check(rest),
         "keygen" => commands::keygen(rest),
