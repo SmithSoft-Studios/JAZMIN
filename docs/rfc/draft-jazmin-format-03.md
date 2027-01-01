@@ -2111,6 +2111,20 @@ column, an ISO-8601 string for a `datetime` column, and a number or decimal
 text for a `decimal` column. An unknown column, an unknown operator, or an
 operator invalid for the column type MUST be reported as an error.
 
+**Case-insensitive matching (`icontains`).** The reader folds both the stored
+value and the operand by Unicode **simple case folding** — the mappings of
+`CaseFolding.txt` with status `C` or `S` — and then tests whether the folded
+operand is a substring of the folded value, by Unicode scalar value. Simple
+case folding is independent of locale and of a code point's position, so every
+implementation folds a given string the same way; it maps each code point to
+one or keeps it, and it neither decomposes a character nor removes its accents
+(so `café` does not match `cafe`). This is a *case* fold only, narrower than the
+`nocase` collation of 6.7, which also drops accents. The Unicode version is the
+implementation's own, as for `nocase` (6.7): a code point assigned since an
+older version may fold differently there. The trigram index (8.2) folds ASCII
+only and remains a superset pre-filter; the reader applies this fold when it
+checks each candidate.
+
 **Lists and objects (5.4).** The operand of `any`, `all` and `match` is a
 filter:
 
