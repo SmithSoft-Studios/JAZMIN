@@ -779,6 +779,9 @@ impl Reader {
             return Err(bad(format!("Unsupported file features (flags 0x{:x})", inner.flags)));
         }
         let mut trailer = locate_trailer(&mut inner)?;
+        // The newest version's header section, kept when `as_of` opens an earlier one: the expiring-key clock-rollback
+        // guard (spec 7.7) must judge against the newest write time, not the opened version's.
+        let mut newest_header_ref = None;
         // Open as of an earlier version (spec 11.3): walk the version trailers newest-first by scanning (no header
         // decode, so it works for every key), then use version k's trailer as the file's.
         if let Some(k) = options.as_of {
@@ -794,6 +797,7 @@ impl Reader {
             if k > newest {
                 return Err(Error::Validation(format!("No version {k}: the newest version is {newest}")));
             }
+            newest_header_ref = Some(chain[0].0.header);
             let (chosen, end) = chain[(newest - k) as usize].clone();
             trailer = chosen;
             inner.valid_end = end;
@@ -864,11 +868,19 @@ impl Reader {
             keys.set_keyring(&keyring.data, &keyring.index, &keyring.files);
         }
         if let Some((expires, last_seen)) = expires {
-            let written = if inner.header.modified != 0 {
-                inner.header.modified
-            } else {
-                inner.header.created
+            // The clock-rollback guard (spec 7.7) judges against the newest version's write time. When `as_of` opened
+            // an earlier version, decode the newest header (the file-wide header key reads every version) so an
+            // expiring key cannot read an old version by winding the clock back past its own expiry.
+            let newest_header = match newest_header_ref {
+                Some(href) if href.offset != inner.header_ref.offset => {
+                    let hkey = inner.keys.as_ref().map(Keys::header_key);
+                    let seal = hkey.as_ref().map(|key| Seal { key, file_id: &inner.file_id });
+                    Some(decode_header(&decode_section(&inner.stored(href, "header")?, "header", seal)?)?)
+                }
+                _ => None,
             };
+            let header = newest_header.as_ref().unwrap_or(&inner.header);
+            let written = if header.modified != 0 { header.modified } else { header.created };
             access::check_expiry(expires, written, now)?;
             last_seen.check(&options.access_state, now)?;
         }
@@ -1242,20 +1254,28 @@ impl Reader {
                 note,
                 rows,
             });
-            if header.previous != 0 {
-                let trailer = trailer_at(inner.source.as_ref(), header.previous, inner.size)?
-                    .filter(|trailer| trailer.header.offset < header_ref.offset)
-                    .ok_or_else(|| bad("Version chain: a header's previous does not point to an earlier valid trailer"))?;
-                header_ref = trailer.header;
-            } else if version > 0 {
-                // A version written without `previous` (spec 11.3): find the next older trailer by scanning.
-                match scan_trailer_below(inner.source.as_ref(), inner.size, header_ref.offset)? {
-                    Some((trailer, _)) => header_ref = trailer.header,
-                    None => break,
-                }
-            } else {
-                break;
+            if version == 0 {
+                break; // version 0 is the full write: the chain ends here
             }
+            // Find version k-1. Follow `previous` only when it points to an earlier valid trailer whose header really
+            // is version k-1: a writer that preserves unknown header fields copies `previous` (and `note`) across an
+            // append (spec 11.3), so a stale pointer would skip a version and mis-attribute its note. When `previous`
+            // is absent or does not check out, fall back to the backward scan, which always reaches the adjacent
+            // version (and is how files written before versions, formats 1.0 to 1.7.x, enumerate).
+            let want = version - 1;
+            let via_previous = if header.previous != 0 {
+                trailer_at(inner.source.as_ref(), header.previous, inner.size)?
+                    .filter(|trailer| trailer.header.offset < header_ref.offset)
+                    .filter(|trailer| self.version_header(trailer.header).is_ok_and(|h| h.append_count == want))
+            } else {
+                None
+            };
+            header_ref = match via_previous {
+                Some(trailer) => trailer.header,
+                None => scan_trailer_below(inner.source.as_ref(), inner.size, header_ref.offset)?
+                    .map(|(trailer, _)| trailer.header)
+                    .ok_or_else(|| bad("Version chain: the version before an appended version could not be found"))?,
+            };
         }
         Ok(out)
     }
@@ -3830,6 +3850,87 @@ mod tests {
         assert!(valid_trailer(&make(4), PREAMBLE_SIZE + 4).is_some());
         // The same trailer with a zero-length header is rejected.
         assert!(valid_trailer(&make(0), PREAMBLE_SIZE).is_none());
+    }
+
+    /// Opening as of an earlier version must not let an expiring access key slip past the clock-rollback guard
+    /// (spec 7.7): the guard judges against the newest version's write time, not the opened version's, so winding
+    /// the clock back to before the newest append — while still inside the key's validity — is refused (review F3).
+    #[test]
+    fn as_of_keeps_the_clock_rollback_guard_on_the_newest_version() {
+        use crate::{append, generate_access_key, generate_key, Access, Append, Grant, WriteOptions, Writer};
+
+        const DAY: i64 = 86_400_000;
+        let base = 1_700_000_000_000; // a fixed moment, so the file is reproducible
+        let v1_written = base + 10 * DAY;
+        let expires = base + 20 * DAY;
+
+        let dir = std::env::temp_dir().join(format!("jazmin-f3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v.jzm");
+
+        let owner = generate_key().unwrap();
+        let bob = generate_access_key(&owner).unwrap();
+        let cols = vec![Column {
+            name: "id".into(),
+            column_type: Type::Int,
+            nullable: true,
+            description: None,
+            attributes: None,
+            item: None,
+            fields: Vec::new(),
+        }];
+        // Version 0, written at `base`; Bob's grant is valid until `expires`, after version 1 is written.
+        let options = WriteOptions {
+            key: Some(owner.clone()),
+            created: Some(base),
+            access: Some(Access {
+                grants: vec![Grant {
+                    key: bob.clone(),
+                    expires: Some(expires),
+                    ..Grant::default()
+                }],
+                ..Access::default()
+            }),
+            ..WriteOptions::default()
+        };
+        {
+            let mut writer = Writer::new(std::fs::File::create(&path).unwrap(), cols, &options).unwrap();
+            writer.write_row(vec![Value::Int(1)]).unwrap();
+            writer.finish().unwrap();
+        }
+        // Version 1, appended later.
+        append(
+            &path,
+            &Append {
+                key: Some(owner.clone()),
+                insert: vec![vec![Value::Int(2)]],
+                now: Some(v1_written),
+                ..Append::default()
+            },
+        )
+        .unwrap();
+
+        let as_of_zero = |now: i64| {
+            let options = OpenOptions {
+                as_of: Some(0),
+                now: Some(now),
+                access_state: AccessState::Off,
+                ..OpenOptions::key(&bob)
+            };
+            Reader::open_path_with(&path, &options)
+        };
+
+        // The clock is wound back to one day after version 0 — before version 1 (base + 10 days) but well inside
+        // Bob's grant (base + 20 days). Opening as of version 0 is still refused: the guard uses version 1's time.
+        match as_of_zero(base + DAY) {
+            Err(Error::AccessExpired(_)) => {}
+            Err(other) => panic!("expected the clock-rollback refusal, got a different error: {other:?}"),
+            Ok(_) => panic!("a rolled-back clock must be refused even for an as-of open, but the file opened"),
+        }
+        // With an honest clock (after version 1, still inside the grant) the same as-of open is allowed.
+        assert!(as_of_zero(v1_written + DAY).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An update writes each file directory again as it was: the same groups with the same files, actions, pages and
