@@ -14,7 +14,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
   stable-Rust floor under it (`rust/jazmin/tests/fuzz_smoke.rs`) runs in the normal test suite on every platform: it
   reads every fixture, runs a bounded, time-boxed campaign of random fixture mutations, and checks the write→read
   roundtrip over random rows. No crash was found (200 000 mutated inputs, every published and damaged fixture).
-- **First-class file versions (`#305` item 3, `#675`, work in progress — Rust core, JavaScript, .NET, C, Python and Java).** An append-only file already
+- **First-class file versions (`#305` item 3).** An append-only file already
   holds its history (every append leaves the earlier versions' bytes in place), so the core now surfaces it. The
   reader lists the versions newest first — `Reader::versions()` → each version's number (0 is the full write, *k*
   after *k* appends), when it was written, its optional note and each table's live row count — and opens the file
@@ -43,7 +43,7 @@ numbers: their releases are under "Python package" and "Java library" headings.
   header-only wrapper has versions too (`reader.versions_json()` and `open_options::as_of(k)`). **Every language now
   has file versions,** proven by a new `versions` conformance level (`spec/conformance/cases/versions`) that all ten
   runners pass. Design: `docs/design/versions.md`.
-- **A native command-line tool over the Rust core (`#670`, work in progress).** A new crate `rust/jazmin-cli` builds
+- **A native command-line tool over the Rust core (`#670`).** A new crate `rust/jazmin-cli` builds
   `jazmin`, a single binary that drives JAZMIN operations from a shell or an agent with no runtime to install. It runs
   the same core as the C, Python, Java, Go, Swift and C++ bindings, so what it writes they read. The read surface is
   `inspect`, `schema`, `query` (rows as JSON lines, JSON or CSV, **or an export shape run to JSON or XML** with
