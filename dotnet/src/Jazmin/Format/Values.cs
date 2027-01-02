@@ -56,7 +56,13 @@ internal static class Values
             case JazminType.String:
                 return value as string ?? throw Fail(column, $"expected a string, got {value.GetType().Name}");
             case JazminType.DateTime:
-                return ToEpochMs(value) ?? throw Fail(column, $"expected a DateTime, DateTimeOffset or ISO-8601 string, got '{value}'");
+            {
+                var ms = ToEpochMs(value) ?? throw Fail(column, $"expected a DateTime, DateTimeOffset or ISO-8601 string, got '{value}'");
+                // A DateTime or DateTimeOffset is always in range, but a raw long/int of milliseconds can exceed it; the
+                // format holds only the years 1 to 9999 (spec 5.1).
+                if (ms is < MinDateMs or > MaxDateMs) throw Fail(column, "the datetime is out of range");
+                return ms;
+            }
             case JazminType.Binary:
                 return value switch
                 {
@@ -127,17 +133,17 @@ internal static class Values
         }
     }
 
-    public static DateTime FromEpochMs(long ms)
-    {
-        try
-        {
-            return DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            throw new JazminFormatException($"Date {ms} ms is outside the range .NET DateTime supports (years 1-9999)");
-        }
-    }
+    // The datetime range the format holds: the proleptic Gregorian years 1 to 9999 (spec 5.1). These are exactly the
+    // bounds of .NET's DateTimeOffset in Unix milliseconds, so every value the format allows is representable.
+    internal const long MinDateMs = -62135596800000L; // 0001-01-01T00:00:00.000Z
+    internal const long MaxDateMs = 253402300799999L; // 9999-12-31T23:59:59.999Z
+
+    /// <summary>Checks a datetime (Unix milliseconds) is in the range the format holds (spec 5.1); a format error
+    /// if not, so a file another implementation could once write is refused, not read as a wrong instant.</summary>
+    public static long CheckDateMs(long ms) =>
+        ms is >= MinDateMs and <= MaxDateMs ? ms : throw new JazminFormatException($"A datetime value {ms} ms is out of range (the format holds the years 1 to 9999)");
+
+    public static DateTime FromEpochMs(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(CheckDateMs(ms)).UtcDateTime;
 
     /// <summary>Writes a non-null internal value (also accepts key form, which is identical for encodable types).</summary>
     public static void Encode(ByteWriter writer, JazminType type, object value)
@@ -190,7 +196,7 @@ internal static class Values
     /// <summary>Reads a non-null value in key form (used by indexes).</summary>
     public static object DecodeKey(ByteReader reader, JazminType type) => type switch
     {
-        JazminType.DateTime => reader.VarInt(),
+        JazminType.DateTime => CheckDateMs(reader.VarInt()),
         JazminType.Decimal => Decimals.ReadKey(reader),
         _ => ToKey(type, Decode(reader, type)),
     };

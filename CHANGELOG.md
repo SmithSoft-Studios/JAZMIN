@@ -865,6 +865,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   against node), `FileHandlerTests.cs` (mirroring `js/test/server.test.js`) and `PageSettingsTests.cs`.
 
 ### Changed
+- **A `datetime` now holds only the proleptic Gregorian years 1 to 9999** (spec 5.1), from `0001-01-01T00:00:00.000Z`
+  to `9999-12-31T23:59:59.999Z` (−62135596800000 to 253402300799999 ms). This is the range of .NET's `DateTime`, so
+  every library can now hold every value the format allows — previously the Rust core and the JavaScript library wrote
+  and read instants up to ±271,821 years that .NET could not represent at all. A value outside the range is refused on
+  **write** (a validation error) and on **read** (a format error): a clean break, not a clamp, and old out-of-range
+  values are not read (no published fixture carries one, confirmed before this change). Enforced in the Rust core (so
+  C, Python, Java, Go, Swift and C++ too), the JavaScript library and its browser reader, and the .NET library. A new
+  conformance case (`write/basics/datetime-edges`) round-trips the upper edge (9999-12-31) and values around the epoch
+  through every implementation; the lower edge (0001-01-01) is checked in each reference library's own tests, and the
+  write and read refusals in each library's unit tests (docs/TASKS.md H-127 notes why the lower edge is not yet in the
+  shared case). No format version bump: the encoding is unchanged, only the value range it admits (design note
+  `docs/design/datetime-range.md`).
 - **The file handler answers 403 for a file behind a lock the reader has not unlocked (spec 6.8.1), decided before
   any header is written** (issue #569). JavaScript's `serveFiles` / `createFileHandler` wrote 200 and the file's
   headers and then failed mid-stream when the read hit the lock; .NET's `MapJazminFiles` threw after staging the

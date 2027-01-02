@@ -298,7 +298,7 @@ test('the browser reader reads integers and dates at the edges of a safe number 
   // Varints of up to 7 bytes (49 bits) are read as numbers, longer ones as BigInts; delta sums switch at ±2^53.
   const ints = [0, 1, -1, 2 ** 49 - 1, 2 ** 49, 2 ** 49 + 1, -(2 ** 49), 2 ** 53 - 1, -(2 ** 53 - 1), 2n ** 53n, -(2n ** 53n), 2n ** 60n,
     -(2n ** 63n), 2n ** 63n - 1n, 123456789, -987654321];
-  const dates = [new Date(-8.64e15), new Date(8.64e15), new Date(0), new Date(Date.UTC(2026, 9, 7))];
+  const dates = [new Date(-62135596800000), new Date(253402300799999), new Date(0), new Date(Date.UTC(2026, 9, 7))];
   const rows = ints.map((n, i) => ({ id: i, n, at: dates[i % dates.length] }));
   const sorted = [...rows].sort((a, b) => (BigInt(a.n) < BigInt(b.n) ? -1 : BigInt(a.n) > BigInt(b.n) ? 1 : 0));
   const columns = [{ name: 'id', type: 'int' }, { name: 'n', type: 'int' }, { name: 'at', type: 'datetime' }];

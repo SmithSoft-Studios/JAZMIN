@@ -14,7 +14,7 @@ use crate::decimal;
 use crate::error::{Error, Result};
 use crate::index::{trigrams, Lookup};
 use crate::json::Json;
-use crate::value::{Column, Type, Value, MAX_DATE_MS};
+use crate::value::{Column, Type, Value, MAX_DATE_MS, MIN_DATE_MS};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Op {
@@ -394,7 +394,7 @@ fn key(column: &Column, value: &Json) -> Result<Key> {
             let ms = match value {
                 Json::String(s) => parse_datetime(s).ok_or_else(|| wrong("a date and time in ISO 8601 with Z or an offset (or a date alone)"))?,
                 Json::Number(_) => match value.as_f64() {
-                    Some(v) if v.fract() == 0.0 && v.abs() <= MAX_DATE_MS as f64 => v as i64,
+                    Some(v) if v.fract() == 0.0 && (MIN_DATE_MS as f64..=MAX_DATE_MS as f64).contains(&v) => v as i64,
                     _ => return Err(wrong("a whole number of milliseconds")),
                 },
                 _ => return Err(wrong("a date and time as text, or milliseconds")),
@@ -508,7 +508,7 @@ pub(crate) fn parse_datetime(text: &str) -> Option<i64> {
         };
         ms += ((hour * 60 + minute - offset_minutes) * 60 + second) * 1000 + millis;
     }
-    (ms.abs() <= MAX_DATE_MS).then_some(ms)
+    (MIN_DATE_MS..=MAX_DATE_MS).contains(&ms).then_some(ms)
 }
 
 /// How sorted indexes could narrow a filter's rows (spec 9.4, step 1).

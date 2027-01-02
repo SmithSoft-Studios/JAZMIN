@@ -285,6 +285,32 @@ public class ColumnarTests
     }
 
     [Fact]
+    public void DatetimesOutsideYears1To9999_AreRefusedOnWriteAndRead()
+    {
+        var type = new[] { JazminType.DateTime };
+        long[] inRange = { -62135596800000L, -1L, 0L, 1L, 253402300799999L }; // 0001-01-01 .. 9999-12-31
+        long[] outOfRange = { 253402300800000L, -62135596800001L };           // year 10000, and year 0
+
+        // Write: a DateTime is always in range, but a raw long of milliseconds can exceed it; that is refused.
+        foreach (var ms in inRange)
+            Assert.Equal(ms, Values.Normalize(JazminType.DateTime, ms, "when"));
+        foreach (var ms in outOfRange)
+            Assert.Throws<JazminValidationException>(() => Values.Normalize(JazminType.DateTime, ms, "when"));
+
+        // Read: the boundaries round-trip; a file another implementation could once write is refused (a format error).
+        foreach (var ms in inRange)
+        {
+            var raw = Columnar.Encode(type, new[] { new List<object?> { ms } }, 1);
+            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime, Columnar.Decode(raw, type, 1, 0)[0]![0]);
+        }
+        foreach (var ms in outOfRange)
+        {
+            var raw = Columnar.Encode(type, new[] { new List<object?> { ms } }, 1);
+            Assert.Throws<JazminFormatException>(() => Columnar.Decode(raw, type, 1, 0));
+        }
+    }
+
+    [Fact]
     public void DictionaryStream_ReadPastItsEnd_IsRejected()
     {
         // Fuzz findings: the nulls bitmap ran past the end of the stream, so the dictionary size was checked against a

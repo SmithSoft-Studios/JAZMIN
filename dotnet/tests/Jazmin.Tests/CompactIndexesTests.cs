@@ -18,7 +18,7 @@ public sealed class CompactIndexesTests : IDisposable
     private static readonly Dictionary<JazminType, object[]> Values = new()
     {
         [JazminType.Int] = [0L, 1L, -1L, 7L, 1000L, -1000L, (long)int.MaxValue, long.MaxValue, long.MinValue, long.MaxValue - 1, 9007199254740993L],
-        [JazminType.DateTime] = [0L, 1L, -1L, 86_400_000L, 1_791_331_200_000L, -2_208_988_800_000L, 8_640_000_000_000_000L],
+        [JazminType.DateTime] = [0L, 1L, -1L, 86_400_000L, 1_791_331_200_000L, -2_208_988_800_000L, 253_402_300_799_999L, -62_135_596_800_000L],
         [JazminType.String] = ["", "a", "ab", "abc", "abd", "b", "TX00A1", "TX00A2", "TX00B", "é", "éa", "ê", "日本", "日本語", "👋", "👋👋", new string('z', 300)],
         [JazminType.Float] = [0.0, 1.5, -1.5, 1e300, -1e-300, 0.1 + 0.2],
         [JazminType.Decimal] = ["0", "1.5", "-1.5", "123456789012345678901234567890.12", "0.001"],

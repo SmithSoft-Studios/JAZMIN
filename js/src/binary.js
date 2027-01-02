@@ -153,16 +153,19 @@ function repeatsName(text) {
   return false;
 }
 
-const MAX_DATE_MS = 8.64e15; // the range of JavaScript dates
+// The datetime range the format holds: the proleptic Gregorian years 1 to 9999 (spec 5.1). This is .NET's DateTime
+// range, so every library can hold every value the format allows.
+export const MIN_DATE_MS = -62135596800000; // 0001-01-01T00:00:00.000Z
+export const MAX_DATE_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
 
-/** A datetime read from a file (ms since 1970), checked to be one JavaScript can represent. */
+/** A datetime read from a file (ms since 1970), checked to be in the range the format holds. */
 export function dateFromMs(ms) {
   return new Date(msFromFile(ms));
 }
 
 /** A datetime read from a file, as milliseconds since 1970, checked as dateFromMs() does. */
 export function msFromFile(ms) {
-  if (typeof ms !== 'number' || !(Math.abs(ms) <= MAX_DATE_MS)) throw new JazminFormatError('A datetime value is out of range');
+  if (typeof ms !== 'number' || !(ms >= MIN_DATE_MS && ms <= MAX_DATE_MS)) throw new JazminFormatError('A datetime value is out of range');
   return ms;
 }
 

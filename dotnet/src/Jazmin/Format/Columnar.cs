@@ -369,6 +369,14 @@ internal static class Columnar
             }
             if (last < rowCount - 1 && reader.Position <= end) reader.Skip(end - reader.Position); // stopped after the last row read
             else if (reader.Position != end) throw new JazminFormatException($"Chunk {ordinal}: stream length does not match its contents");
+            // Every datetime read from the file is in the range the format holds (spec 5.1), whether it is later
+            // materialized as a DateTime or compared in its long key form, so a foreign out-of-range value is refused.
+            if (type == JazminType.DateTime)
+            {
+                var instants = ((LongValues)column).Values;
+                for (var r = 0; r < rowCount; r++)
+                    if (nulls is null || (nulls[r >> 3] & (1 << (r & 7))) == 0) Values.CheckDateMs(instants[r]);
+            }
             columns[j] = column;
         }
         if (reader.Position != rawLength) throw new JazminFormatException($"Chunk {ordinal} has trailing bytes");

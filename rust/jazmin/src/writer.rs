@@ -25,7 +25,7 @@ use crate::keys::{self, AccessKeys, AnyKey, FileKeys, Group, Keys, Scope};
 use crate::order::{describe, Comparison, SortKey};
 use crate::reader::{Index, Reader};
 use crate::section::ENVELOPE_SIZE;
-use crate::value::{Column, Type, Value, MAX_DATE_MS};
+use crate::value::{Column, Type, Value, MAX_DATE_MS, MIN_DATE_MS};
 use crate::write_index::{Postings, SortedBuilder, TrigramBuilder, PAGE_BYTES};
 
 const MAGIC: &[u8; 4] = b"JZM1";
@@ -2955,7 +2955,7 @@ fn check_part(column: &Column, value: &Value) -> std::result::Result<(), (Vec<St
         // The JSON literal null is a null cell (spec 5.1), never a stored `json` value.
         (Type::Json, Value::Json(Json::Null)) => wrong("the JSON literal null is a null cell, not a json value"),
         (Type::Json, Value::Json(_)) => Ok(()),
-        (Type::DateTime, Value::DateTime(ms)) if (-MAX_DATE_MS..=MAX_DATE_MS).contains(ms) => Ok(()),
+        (Type::DateTime, Value::DateTime(ms)) if (MIN_DATE_MS..=MAX_DATE_MS).contains(ms) => Ok(()),
         (Type::DateTime, Value::DateTime(_)) => wrong("the datetime is out of range"),
         (Type::Decimal, Value::Decimal(text)) if is_decimal_text(text) => Ok(()),
         (Type::Decimal, Value::Decimal(text)) => wrong(&format!("'{text}' is not a decimal")),

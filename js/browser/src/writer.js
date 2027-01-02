@@ -226,6 +226,8 @@
     else if (typeof value === 'number' && Number.isInteger(value)) ms = value;
     else throw validation(column, 'expected a Date, ISO-8601 string or epoch milliseconds');
     if (!Number.isFinite(ms)) throw validation(column, `invalid date '${value}'`);
+    // The format holds only the proleptic Gregorian years 1 to 9999 (spec 5.1), which a JavaScript Date can exceed.
+    if (ms < -62135596800000 || ms > 253402300799999) throw validation(column, 'the datetime is out of range');
     return ms;
   }
 
