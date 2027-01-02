@@ -164,7 +164,7 @@ can read a decrypted header.
 | `float` | `number` | `double` | 64-bit IEEE 754 |
 | `decimal` | `string` such as `"1520.75"` | `string` in rows; `decimal` on your classes | Exact; never rounded. Compared by value: `12.5` equals `12.50` |
 | `string` | `string` | `string` | UTF-8 |
-| `datetime` | `Date` | `DateTime` (UTC) | Millisecond precision |
+| `datetime` | `Date` | `DateTime` (UTC) | Millisecond precision; the years 1 to 9999 (`0001-01-01` to `9999-12-31`, UTC). A value outside that range is refused |
 | `binary` | `Buffer` | `byte[]` | |
 | `json` | any JSON value | `JsonNode` | For nested objects and arrays |
 | `list` | array of its items | `List<T>`, `T[]` | Items of one type, stored as columns (nested columns: 4.2, 6.2). Needs JAZMIN 1.4 to read |

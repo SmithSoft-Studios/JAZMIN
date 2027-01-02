@@ -148,13 +148,13 @@ fn values_at_the_edges_are_read_back_as_they_were_written() {
         ]
     };
     let mut rows = vec![
-        row(i64::MIN, f64::NAN, "", "0", -8_640_000_000_000_000, false, b"", "false"),
+        row(i64::MIN, f64::NAN, "", "0", -62_135_596_800_000, false, b"", "false"),
         row(
             i64::MAX,
             -0.0,
             &long,
             &format!("-{digits}.{}", "1".repeat(6)),
-            8_640_000_000_000_000,
+            253_402_300_799_999,
             true,
             &[0, 255, 7],
             r#"{"a":[1,2.50,{"b":null}],"a":"again"}"#,
@@ -293,8 +293,14 @@ fn what_cannot_be_written_is_refused_and_names_its_column() {
         refuse(vec![Value::Float(1.0), Value::Null, Value::Null]),
         "Column 'id': the value is not an int"
     );
+    // One millisecond past 9999-12-31T23:59:59.999Z (year 10000), and one before 0001-01-01T00:00:00Z (year 0):
+    // the format holds only years 1 to 9999 (spec 5.1).
     assert_eq!(
-        refuse(vec![Value::Int(1), Value::DateTime(8_640_000_000_000_001), Value::Null]),
+        refuse(vec![Value::Int(1), Value::DateTime(253_402_300_800_000), Value::Null]),
+        "Column 'when': the datetime is out of range"
+    );
+    assert_eq!(
+        refuse(vec![Value::Int(1), Value::DateTime(-62_135_596_800_001), Value::Null]),
         "Column 'when': the datetime is out of range"
     );
     assert_eq!(
@@ -309,6 +315,18 @@ fn what_cannot_be_written_is_refused_and_names_its_column() {
         table.rows(&Query::default()).unwrap().rows,
         [vec![Value::Int(1), Value::Null, Value::Decimal("1.5".into())]]
     );
+}
+
+/// The datetime boundaries (spec 5.1) are written and read back unchanged: 0001-01-01T00:00:00.000Z and
+/// 9999-12-31T23:59:59.999Z, with 1969-12-31T23:59:59.999Z and the epoch between them.
+#[test]
+fn datetime_boundaries_round_trip() {
+    let columns = [column("when", Type::DateTime, false)];
+    let instants = [-62_135_596_800_000, -1, 0, 253_402_300_799_999];
+    let rows: Vec<Vec<Value>> = instants.iter().map(|ms| vec![Value::DateTime(*ms)]).collect();
+    let bytes = write(&columns, &rows, &WriteOptions::default());
+    let table = Reader::open(bytes).unwrap().table(None).unwrap();
+    assert_eq!(table.rows(&Query::default()).unwrap().rows, rows);
 }
 
 /// A place to write to that takes so many bytes and no more.

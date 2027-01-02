@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import {
   JazminFormatError, JazminKey, JazminKeyError, JazminValidationError, JazminWriter, inferSchema, open, write,
 } from '../src/index.js';
-import { crc32 } from '../src/binary.js';
+import { MAX_DATE_MS, MIN_DATE_MS, crc32, msFromFile } from '../src/binary.js';
 import { decodeHeader, encodeHeader } from '../src/catalog.js';
 import { MAGIC, TRAILER_SIZE } from '../src/constants.js';
 import { decodeSection, encodeSection } from '../src/section.js';
@@ -87,6 +87,24 @@ test('writer validates rows against the schema', () => {
   assert.throws(() => w.writeRow({ id: 1, nme: 'typo' }), /unknown column 'nme'/);
   assert.throws(() => w.writeRow({ name: 'no id' }), /not nullable/);
   assert.throws(() => w.writeRow({ id: 1, balance: '1e5' }), /decimal/);
+});
+
+test('a datetime is held only for the years 1 to 9999, on write and on read', () => {
+  const dateColumns = [{ name: 't', type: 'datetime', nullable: false }];
+  // The boundaries (0001-01-01 and 9999-12-31) and instants between them are written and read back unchanged.
+  const instants = [MIN_DATE_MS, -1, 0, 1, MAX_DATE_MS];
+  const back = [...open(write(null, instants.map((ms) => ({ t: new Date(ms) })), { columns: dateColumns })).rows()];
+  assert.deepEqual(back.map((r) => r.t.getTime()), instants);
+  // A Date one millisecond past either boundary (year 10000, or year 0) is refused on write.
+  for (const ms of [MAX_DATE_MS + 1, MIN_DATE_MS - 1]) {
+    assert.throws(() => write(null, [{ t: new Date(ms) }], { columns: dateColumns }), /out of range/);
+  }
+  // The read gate refuses the same instants, so a file another implementation could once write is refused, not read
+  // as an instant JavaScript would mangle.
+  assert.equal(msFromFile(MAX_DATE_MS), MAX_DATE_MS);
+  assert.equal(msFromFile(MIN_DATE_MS), MIN_DATE_MS);
+  assert.throws(() => msFromFile(MAX_DATE_MS + 1), JazminFormatError);
+  assert.throws(() => msFromFile(MIN_DATE_MS - 1), JazminFormatError);
 });
 
 test('encrypted with a key: readable only with that key', () => {

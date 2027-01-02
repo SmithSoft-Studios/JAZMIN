@@ -651,7 +651,8 @@
   /** A datetime read from a file, as milliseconds since 1970, checked as dateFromMs() does. */
   function msFromFile(ms) {
     const n = Number(ms);
-    if (!(Math.abs(n) <= 8.64e15)) throw new JazminFormatError('A datetime value is out of range');
+    // The format holds only the proleptic Gregorian years 1 to 9999 (spec 5.1): 0001-01-01 to 9999-12-31 in UTC.
+    if (!(n >= -62135596800000 && n <= 253402300799999)) throw new JazminFormatError('A datetime value is out of range');
     return n;
   }
 

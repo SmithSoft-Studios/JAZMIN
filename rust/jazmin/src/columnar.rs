@@ -5,7 +5,7 @@ use crate::catalog::ColumnDef;
 use crate::decimal::read_decimal;
 use crate::error::{bad, Result};
 use crate::json::Json;
-use crate::value::{Type, Value, MAX_DATE_MS};
+use crate::value::{Type, Value, MAX_DATE_MS, MIN_DATE_MS};
 
 const HAS_NULLS: u8 = 0x10;
 const PLAIN: u8 = 0;
@@ -35,7 +35,7 @@ fn is_null(nulls: Option<&[u8]>, at: usize) -> bool {
 }
 
 fn datetime(ms: i64) -> Result<Value> {
-    if !(-MAX_DATE_MS..=MAX_DATE_MS).contains(&ms) {
+    if !(MIN_DATE_MS..=MAX_DATE_MS).contains(&ms) {
         return Err(bad("A datetime value is out of range"));
     }
     Ok(Value::DateTime(ms))
@@ -398,6 +398,30 @@ mod tests {
             kept[0].as_ref().unwrap()[1],
             decode_columnar(&raw, &[&decimal], 2, 0, &[true], None).unwrap()[0].as_ref().unwrap()[1]
         );
+    }
+
+    /// A datetime stored in a file is refused on read when it falls outside years 1 to 9999 (spec 5.1), so a file
+    /// another implementation could once write is not read as a different or an impossible instant. This is the read
+    /// gate that the C, Python, Java, Go, Swift and C++ bindings share through the core.
+    #[test]
+    fn a_datetime_out_of_range_is_refused_on_read() {
+        let col = column("t", Type::DateTime);
+        // A single-row plain stream (encoding byte 0x00, no nulls) holding one zigzag-varint instant.
+        let encode = |ms: i64| {
+            let mut body = vec![0x00u8];
+            crate::writer::put_var_int(&mut body, ms);
+            let mut raw = vec![body.len() as u8];
+            raw.extend(body);
+            raw
+        };
+        let read = |ms: i64| decode_columnar(&encode(ms), &[&col], 1, 0, &[true], None);
+        // The boundaries and an instant between them decode to their values.
+        for ms in [MIN_DATE_MS, -1, 0, 1, MAX_DATE_MS] {
+            assert_eq!(read(ms).unwrap()[0].as_ref().unwrap(), &vec![Value::DateTime(ms)]);
+        }
+        // One millisecond past 9999-12-31T23:59:59.999Z (year 10000) and one before 0001-01-01T00:00:00Z (year 0).
+        assert!(read(MAX_DATE_MS + 1).is_err());
+        assert!(read(MIN_DATE_MS - 1).is_err());
     }
 
     #[test]

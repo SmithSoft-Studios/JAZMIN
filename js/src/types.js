@@ -1,4 +1,4 @@
-import { dateFromMs, normalizeBigInt, parseJsonText } from './binary.js';
+import { MAX_DATE_MS, MIN_DATE_MS, dateFromMs, normalizeBigInt, parseJsonText } from './binary.js';
 import { DecimalKey, canonicalDecimal, compareDecimalKeys, decimalKey, readDecimal, writeDecimal } from './decimal.js';
 import { JazminValidationError } from './errors.js';
 
@@ -42,6 +42,8 @@ function toDateMs(value, column) {
   else if (typeof value === 'number' && Number.isInteger(value)) ms = value;
   else throw fail(column, 'expected a Date, ISO-8601 string or epoch milliseconds');
   if (!Number.isFinite(ms)) throw fail(column, `invalid date '${value}'`);
+  // The format holds only the proleptic Gregorian years 1 to 9999 (spec 5.1), which a JavaScript Date can exceed.
+  if (ms < MIN_DATE_MS || ms > MAX_DATE_MS) throw fail(column, 'the datetime is out of range');
   return ms;
 }
 

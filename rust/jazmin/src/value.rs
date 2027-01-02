@@ -86,8 +86,13 @@ pub enum Value {
     Object(Vec<Value>),
 }
 
-/// The largest datetime, either side of 1970, that every JAZMIN library can hold: 100,000,000 days.
-pub(crate) const MAX_DATE_MS: i64 = 8_640_000_000_000_000;
+/// The earliest datetime the format holds: `0001-01-01T00:00:00.000Z` (spec 5.1). A value before it is refused on
+/// write and on read; year 0 and earlier are out of range.
+pub(crate) const MIN_DATE_MS: i64 = -62_135_596_800_000;
+
+/// The latest datetime the format holds: `9999-12-31T23:59:59.999Z` (spec 5.1). This is the range of .NET's
+/// `DateTime`, so every JAZMIN library can hold every value the format allows.
+pub(crate) const MAX_DATE_MS: i64 = 253_402_300_799_999;
 
 /// A date and time in ISO 8601 as filters take one (spec 9), in milliseconds since 1970-01-01T00:00Z:
 /// `2015-03-14T22:00:00.000Z`, `2015-03-14T22:00+02:00`, or a date alone (`2015-03-14`, `2015-03`, `2015`), which is
@@ -146,7 +151,7 @@ mod tests {
         assert_eq!(datetime_text(253_402_300_800_000), "+010000-01-01T00:00:00.000Z");
         assert_eq!(datetime_text(-62_167_219_200_000), "0000-01-01T00:00:00.000Z");
         assert_eq!(datetime_text(-62_167_219_200_001), "-000001-12-31T23:59:59.999Z");
-        assert_eq!(datetime_text(MAX_DATE_MS), "+275760-09-13T00:00:00.000Z");
-        assert_eq!(datetime_text(-MAX_DATE_MS), "-271821-04-20T00:00:00.000Z");
+        assert_eq!(datetime_text(8_640_000_000_000_000), "+275760-09-13T00:00:00.000Z");
+        assert_eq!(datetime_text(-8_640_000_000_000_000), "-271821-04-20T00:00:00.000Z");
     }
 }

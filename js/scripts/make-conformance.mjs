@@ -1161,6 +1161,12 @@ writeGroup('basics', 'A table of every type: the fixtures\' dataset (500 rows, n
     ...READ_BACK, reading({ op: 'get', row: 250 }), reading({ op: 'rows', reverse: true, limit: 3, select: ['id'] }), reading(ids({ id: { in: ['6', '7', '497'] } })),
   ]);
   add('no-rows', ['6.1', '6.3'], { columns: DATASET.columns, rows: [] }, [...READ_BACK, reading({ op: 'count' })]);
+  // The datetime boundaries the format holds (spec 5.1): 0001-01-01T00:00:00.000Z and 9999-12-31T23:59:59.999Z, with
+  // the epoch and the millisecond before it between them, written and read back unchanged by every implementation.
+  add('datetime-edges', ['5.1'], {
+    columns: [{ name: 'at', type: 'datetime', nullable: false }],
+    rows: ['0001-01-01T00:00:00.000Z', '1969-12-31T23:59:59.999Z', '1970-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z'].map((at) => ({ at })),
+  }, [...READ_BACK, reading({ op: 'find', filter: { at: { gte: '9999-01-01T00:00:00.000Z' } } })]);
 });
 
 writeGroup('nested', 'Lists and objects to any depth (spec 5.4): the rows of the nested fixture, written again.', (add) => {

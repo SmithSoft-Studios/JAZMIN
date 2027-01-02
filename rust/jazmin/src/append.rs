@@ -550,7 +550,7 @@ fn candidates(columns: &[crate::value::Column], keys: &[usize], rows: &[Vec<Valu
             let value = match &row[*at] {
                 Value::Int(n) => Json::Number(n.to_string()),
                 // As milliseconds, which a filter takes up to the last time a value may have.
-                Value::DateTime(ms) if ms.unsigned_abs() <= crate::value::MAX_DATE_MS.unsigned_abs() => Json::Number(ms.to_string()),
+                Value::DateTime(ms) if (crate::value::MIN_DATE_MS..=crate::value::MAX_DATE_MS).contains(ms) => Json::Number(ms.to_string()),
                 Value::String(text) | Value::Decimal(text) => Json::String(text.clone()),
                 Value::Bool(b) => Json::Bool(*b),
                 _ => return None,
