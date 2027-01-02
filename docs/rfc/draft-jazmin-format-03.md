@@ -2243,11 +2243,20 @@ The items and fields of lists and objects use the forms of their types, and
 a null item or field is `null`.
 
 Null cells are written as `null`, or omitted when the caller asks. When
-importing JSON without a schema: integers become `int` and other numbers
-`float` (`int` mixed with `float` becomes `float`); strings become `string`
-(datetime detection is optional); booleans become `bool`; objects and arrays
-become `json`; any other mix becomes `json`. A column is nullable if any row
-omits it or holds null.
+importing JSON without a schema: a number is an `int` when its value is an
+integer that a signed 64-bit integer holds, whatever its spelling (`10`, `10.0`
+and `1e1` are the integer 10); a number whose value is an integer that a signed
+64-bit integer does not hold is an error, not a rounded `float` (as for CSV,
+10.2); every other number becomes `float` (`int` mixed with `float` becomes
+`float`). Strings become `string` (datetime detection is optional); booleans
+become `bool`; objects and arrays become `json`; any other mix becomes `json`.
+A column is nullable if any row omits it or holds null.
+
+**Nesting depth.** A reader MUST refuse JSON nested more than 1000 levels deep
+(an array or object within an array or object counts one level), a format
+error. This bounds the work of parsing untrusted input. It applies to imported
+JSON and to the file's own JSON texts (4); it is separate from the 64-level
+limit on `nested-columns` values (5.1).
 
 **The bytes are UTF-8 text, and bytes that are not are an error,** as in
 10.2. JSON text is UTF-8 ([RFC8259], section 8.1). A reader that is given
