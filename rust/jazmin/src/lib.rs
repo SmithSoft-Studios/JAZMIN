@@ -31,6 +31,7 @@ mod append;
 mod arrow;
 mod arrow_read;
 mod bytes;
+mod case_fold;
 mod catalog;
 mod changes;
 mod columnar;

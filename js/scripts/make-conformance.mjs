@@ -1169,6 +1169,25 @@ writeGroup('basics', 'A table of every type: the fixtures\' dataset (500 rows, n
     columns: [{ name: 'at', type: 'datetime', nullable: false }],
     rows: ['1969-12-31T23:59:59.999Z', '1970-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z'].map((at) => ({ at })),
   }, [...READ_BACK, reading({ op: 'find', filter: { at: { gte: '9999-01-01T00:00:00.000Z' } } })]);
+  // icontains matches by Unicode simple case folding (spec 9.2): every implementation folds a string the same way.
+  // These rows and queries turn on the fold's defining traits — a final sigma unifies with Σ/σ, ẞ folds to ß, İ has no
+  // simple fold so it is not ASCII i, the Kelvin sign folds to k, a fullwidth capital folds to the fullwidth small
+  // letter (not ASCII), and accents are kept (café does not match cafe). Only row ids come back, so no rendering quirk
+  // of a runner can disturb it.
+  add('icontains-case-fold', ['9.2'], {
+    columns: [{ name: 'id', type: 'int', nullable: false }, { name: 'name', type: 'string', nullable: false }],
+    rows: [
+      { id: '0', name: '\u03A3x\u03C2' }, { id: '1', name: 'a\u1E9Eb' }, { id: '2', name: 'a\u00DFb' },
+      { id: '3', name: '\u0130x' }, { id: '4', name: 'ix' }, { id: '5', name: '1\u212A' },
+      { id: '6', name: '\uFF21z' }, { id: '7', name: 'caf\u00E9' }, { id: '8', name: 'CAF\u00C9' },
+    ],
+  }, [
+    ...READ_BACK,
+    reading(ids({ name: { icontains: '\u03C2' } })), reading(ids({ name: { icontains: '\u1E9E' } })),
+    reading(ids({ name: { icontains: 'i' } })), reading(ids({ name: { icontains: '\u0130' } })),
+    reading(ids({ name: { icontains: 'k' } })), reading(ids({ name: { icontains: '\uFF41' } })),
+    reading(ids({ name: { icontains: 'cafe' } })), reading(ids({ name: { icontains: 'CAF\u00C9' } })),
+  ]);
 });
 
 writeGroup('nested', 'Lists and objects to any depth (spec 5.4): the rows of the nested fixture, written again.', (add) => {

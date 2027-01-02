@@ -105,3 +105,57 @@ test('browser reader: filters on a full scan select the same rows (find, count)'
     assert.equal(await reader.count(filter), want.length, label);
   }
 });
+
+// icontains matches by Unicode simple case folding (spec 9.2), the same in the library and the browser reader and, by
+// the conformance vectors, in every other implementation. These rows and queries turn on the fold's defining traits.
+const foldColumns = [
+  { name: 'id', type: 'int', nullable: false },
+  { name: 'name', type: 'string', nullable: false },
+];
+const foldRows = [
+  { id: 0, name: '\u03A3x\u03C2' }, // Σxς: capital and final sigma both fold to σ
+  { id: 1, name: 'a\u1E9Eb' }, // aẞb: capital sharp s folds to ß
+  { id: 2, name: 'a\u00DFb' }, // aßb
+  { id: 3, name: '\u0130x' }, // İx: dotted capital I has no simple fold, so it is not ASCII i
+  { id: 4, name: 'ix' },
+  { id: 5, name: '1\u212A' }, // 1K with the Kelvin sign, which folds to k
+  { id: 6, name: '\uFF21z' }, // Ａz: a fullwidth capital folds to the fullwidth small letter, not to ASCII
+  { id: 7, name: 'caf\u00E9' }, // café
+  { id: 8, name: 'CAF\u00C9' }, // CAFÉ
+];
+const foldCases = [
+  [{ name: { icontains: '\u03C2' } }, [0]], // a final-sigma needle unifies with Σ and σ
+  [{ name: { icontains: '\u1E9E' } }, [1, 2]],
+  [{ name: { icontains: 'i' } }, [4]], // İx is not matched
+  [{ name: { icontains: '\u0130' } }, [3]],
+  [{ name: { icontains: 'k' } }, [5]],
+  [{ name: { icontains: '\uFF41' } }, [6]], // only the fullwidth a matches the fullwidth capital
+  [{ name: { icontains: 'cafe' } }, []], // a case fold only: accents are kept
+  [{ name: { icontains: 'CAF\u00C9' } }, [7, 8]],
+];
+const foldFile = write(null, foldRows, { columns: foldColumns, chunkRows: 4 });
+
+test('icontains folds by Unicode simple case folding (library)', () => {
+  const reader = open(foldFile);
+  try {
+    for (const [filter, want] of foldCases) {
+      const label = JSON.stringify(filter);
+      assert.deepEqual(ids([...reader.find(filter)]), want, label);
+      assert.equal(reader.count(filter), want.length, label);
+      assert.deepEqual(ids(foldRows.filter(compileFilter(filter, reader.columns))), want, label);
+    }
+  } finally {
+    reader.close();
+  }
+});
+
+test('icontains folds by Unicode simple case folding (browser reader)', async () => {
+  const reader = await JazminBrowser.open(new Blob([foldFile]));
+  for (const [filter, want] of foldCases) {
+    const label = JSON.stringify(filter);
+    const found = [];
+    for await (const row of reader.find(filter)) found.push(Number(row.id));
+    assert.deepEqual(found, want, label);
+    assert.equal(await reader.count(filter), want.length, label);
+  }
+});
