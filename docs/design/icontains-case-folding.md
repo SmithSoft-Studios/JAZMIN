@@ -1,8 +1,11 @@
 # `icontains`: one case fold across the libraries
 
-Status: **Design, awaiting the owner's approval (2027-01-01).** Not built. Found by the pre-release cross-language
-audit (docs/TASKS.md S-10 neighbours). This note proposes pinning the fold `icontains` uses; build it only after the
-owner approves the spec change, with the interop fixtures and conformance vectors below.
+Status: **Implemented 2027-01-02.** Design approved and the spec text merged (#704); the fold is now built in the Rust
+core (so C, Python, Java, Go, Swift and C++), the JavaScript library and its browser reader, and the .NET library,
+from one generated table (`js/scripts/make-case-fold.mjs`). Found by the pre-release cross-language audit
+(docs/TASKS.md S-10 neighbours). The conformance case `write/basics/icontains-case-fold` and each library's unit tests
+prove the test plan below; the interop intent is met by that write-conformance case (every runner writes the rows and
+returns the same matching ids) rather than a separate static fixture.
 
 ## The gap today
 

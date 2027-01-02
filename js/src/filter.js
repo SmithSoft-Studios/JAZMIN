@@ -1,3 +1,4 @@
+import { foldCase } from './case-fold.js';
 import { JazminValidationError } from './errors.js';
 import { intersect, unionAll } from './rowset.js';
 import { isNested } from './nested.js';
@@ -118,7 +119,7 @@ export function normalizeFilter(filter, columns) {
     if (STRING_OPS.has(op)) {
       if (column.type !== 'string') throw invalid(`'${op}' only applies to string columns`);
       if (typeof value !== 'string') throw invalid(`'${op}' needs a string`);
-      return { ...base, value, lower: value.toLowerCase() };
+      return { ...base, value, folded: foldCase(value) };
     }
     const allowed = RANGE_OPS.has(op) ? ORDERED_TYPES : EQUATABLE_TYPES;
     if (!allowed.has(column.type)) throw invalid(`'${op}' is not supported on ${column.type} column '${column.name}'`);
@@ -145,7 +146,7 @@ function evaluateLeaf(leaf, row) {
   if (value === null) return false; // SQL-style: comparisons with null are false
   switch (leaf.op) {
     case 'contains': return value.includes(leaf.value);
-    case 'icontains': return value.toLowerCase().includes(leaf.lower);
+    case 'icontains': return foldCase(value).includes(leaf.folded);
     case 'startsWith': return value.startsWith(leaf.value);
     default: break;
   }

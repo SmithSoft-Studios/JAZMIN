@@ -1020,6 +1020,12 @@ as a GraphQL `where` argument:
 Operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `contains`,
 `icontains`, `startsWith` and `isNull`.
 
+`icontains` is a case-insensitive substring match: it folds both the value and
+the operand by Unicode **simple case folding** (spec 9.2) and tests for a
+substring. Because simple folding is locale- and context-free, every library
+folds a string the same way (so a query on non-ASCII text matches identically
+everywhere). It folds case only, not accents: `café` does not match `cafe`.
+
 As in SQL, comparisons with a null cell are false, so `ne` does **not**
 match nulls. String operands are converted to the column's type, so
 `{"id": {"eq": "42"}}` works for an `int` column.

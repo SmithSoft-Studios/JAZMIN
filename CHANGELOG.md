@@ -865,6 +865,18 @@ numbers: their releases are under "Python package" and "Java library" headings.
   against node), `FileHandlerTests.cs` (mirroring `js/test/server.test.js`) and `PageSettingsTests.cs`.
 
 ### Changed
+- **`icontains` now matches by Unicode simple case folding** (spec 9.2), so every library gives the same answer for a
+  query on non-ASCII text. Before, the Rust core and JavaScript folded with full Unicode lowercasing while .NET used
+  `OrdinalIgnoreCase`, so the same file and the same `{ "name": { "icontains": "…" } }` could match in one library and
+  not another. Simple case folding (the `CaseFolding.txt` mappings of status C and S, each code point folded to one) is
+  locale- and context-free and 1:1, so it folds a string identically everywhere: a final sigma `ς` now matches `Σ`/`σ`,
+  `ẞ` folds to `ß`, the Kelvin sign `K` to `k`; `İ` has no simple fold (so it is not the ASCII `i`), a fullwidth `Ａ`
+  folds to the fullwidth `ａ` (not ASCII `a`), and accents are kept (`café` does not match `cafe`). It stays a case fold
+  only, narrower than the `nocase` sort collation (6.7). The table is generated from `CaseFolding.txt` and carried
+  byte-identical in Rust, JavaScript and .NET (`js/scripts/make-case-fold.mjs`). No stored bytes change — `icontains`
+  is evaluated at query time and no index is touched (the trigram index stays ASCII-only, a superset pre-filter) — but
+  a query over non-ASCII text may now select different rows; this is the intended correction. A new conformance case
+  (`write/basics/icontains-case-fold`) proves every implementation folds alike.
 - **A `datetime` now holds only the proleptic Gregorian years 1 to 9999** (spec 5.1), from `0001-01-01T00:00:00.000Z`
   to `9999-12-31T23:59:59.999Z` (−62135596800000 to 253402300799999 ms). This is the range of .NET's `DateTime`, so
   every library can now hold every value the format allows — previously the Rust core and the JavaScript library wrote

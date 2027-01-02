@@ -79,7 +79,8 @@ internal abstract record BoundFilter
         if (StringOps.Contains(c.Op))
         {
             if (column.Type != JazminType.String) throw JazminFilter.Invalid($"'{c.Op}' only applies to string columns");
-            return c.Value is string s ? Make(c.Op, s) : throw JazminFilter.Invalid($"'{c.Op}' needs a string");
+            // icontains matches by simple case folding (spec 9.2); fold the operand once here, the value at evaluation.
+            return c.Value is string s ? Make(c.Op, c.Op == "icontains" ? Format.CaseFold.Fold(s) : s) : throw JazminFilter.Invalid($"'{c.Op}' needs a string");
         }
         var allowed = RangeOps.Contains(c.Op) ? TypeNames.IsOrdered(column.Type) : TypeNames.IsEquatable(column.Type);
         if (!allowed) throw JazminFilter.Invalid($"'{c.Op}' is not supported on {TypeNames.ToName(column.Type)} column '{column.Name}'");
@@ -435,7 +436,7 @@ internal static class FilterEngine
         switch (leaf.Op)
         {
             case "contains": return ((string)value).Contains((string)leaf.Value!, StringComparison.Ordinal);
-            case "icontains": return ((string)value).Contains((string)leaf.Value!, StringComparison.OrdinalIgnoreCase);
+            case "icontains": return Format.CaseFold.Fold((string)value).Contains((string)leaf.Value!, StringComparison.Ordinal);
             case "startsWith": return ((string)value).StartsWith((string)leaf.Value!, StringComparison.Ordinal);
         }
         var key = Values.ToKey(leaf.Type, value);

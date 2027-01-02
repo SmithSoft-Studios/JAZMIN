@@ -70,6 +70,42 @@ public class QueryTests
         Assert.Equal("index", r.Explain(JazminFilter.Contains("name", "Johnson")).Strategy);
     }
 
+    [Fact]
+    public void IContains_FoldsBySimpleCaseFolding()
+    {
+        // icontains matches by Unicode simple case folding (spec 9.2), the same as the Rust core and JavaScript, and as
+        // the conformance vectors check across every implementation. These rows turn on the fold's defining traits.
+        var columns = new[]
+        {
+            new JazminColumn("id", JazminType.Int) { Nullable = false },
+            new JazminColumn("name", JazminType.String) { Nullable = false },
+        };
+        (long Id, string Name)[] rows =
+        {
+            (0, "\u03A3x\u03C2"), // Σxς: capital and final sigma both fold to σ
+            (1, "a\u1E9Eb"),      // aẞb: capital sharp s folds to ß
+            (2, "a\u00DFb"),      // aßb
+            (3, "\u0130x"),       // İx: dotted capital I has no simple fold, so it is not ASCII i
+            (4, "ix"),
+            (5, "1\u212A"),       // 1K with the Kelvin sign, which folds to k
+            (6, "\uFF21z"),       // Ａz: a fullwidth capital folds to the fullwidth small letter, not to ASCII
+            (7, "caf\u00E9"),     // café
+            (8, "CAF\u00C9"),     // CAFÉ
+        };
+        var bytes = TestData.Write(columns, rows.Select(x => new object?[] { x.Id, x.Name }), new JazminWriteOptions { ChunkRows = 4 });
+        using var r = JazminReader.Open(bytes);
+        void Expect(string needle, params long[] want) =>
+            Assert.Equal(want, r.Find(JazminFilter.IContains("name", needle)).Select(row => (long)row["id"]!).ToArray());
+        Expect("\u03C2", 0);    // a final-sigma needle unifies with Σ and σ
+        Expect("\u1E9E", 1, 2);
+        Expect("i", 4);         // İx is not matched
+        Expect("\u0130", 3);
+        Expect("k", 5);
+        Expect("\uFF41", 6);    // only the fullwidth a matches the fullwidth capital
+        Expect("cafe");         // a case fold only: accents are kept, so café and CAFÉ do not match
+        Expect("CAF\u00C9", 7, 8);
+    }
+
     [Theory]
     [MemberData(nameof(Modes))]
     public void BooleanCombinations(bool encrypted)

@@ -45,8 +45,8 @@ enum Test {
     /// The values, and a long list's values in order.
     In(Vec<Key>, Members),
     Contains(String),
-    /// The text to find, in lower case; and whether the text as given was ASCII, which is when a trigram index can
-    /// narrow the search (spec 8.2).
+    /// The text to find, simple case-folded (spec 9.2); and whether the text as given was ASCII, which is when a
+    /// trigram index can narrow the search (spec 8.2), since the trigram index folds ASCII only.
     ContainsAnyCase(String, bool),
     StartsWith(String),
 }
@@ -259,7 +259,7 @@ fn leaf(position: usize, column: &Column, operator: &str, value: &Json) -> Resul
             let text = value.as_str().ok_or_else(|| invalid(format!("'{operator}' needs a string")))?;
             match operator {
                 "contains" => Test::Contains(text.to_owned()),
-                "icontains" => Test::ContainsAnyCase(text.to_lowercase(), text.is_ascii()),
+                "icontains" => Test::ContainsAnyCase(crate::case_fold::fold_str(text), text.is_ascii()),
                 _ => Test::StartsWith(text.to_owned()),
             }
         }
@@ -808,7 +808,7 @@ fn holds(test: &Test, value: &Value) -> bool {
         }
         (Test::In(keys, _), value) => keys.iter().any(|key| order(value, key) == Some(Some(Ordering::Equal))),
         (Test::Contains(text), Value::String(s)) => s.contains(text.as_str()),
-        (Test::ContainsAnyCase(lower, _), Value::String(s)) => s.to_lowercase().contains(lower.as_str()),
+        (Test::ContainsAnyCase(folded, _), Value::String(s)) => crate::case_fold::fold_str(s).contains(folded.as_str()),
         (Test::StartsWith(text), Value::String(s)) => s.starts_with(text.as_str()),
         _ => false,
     }
@@ -1250,6 +1250,38 @@ mod tests {
         assert!(!matches(&columns, &row, r#"{"s":{"startsWith":"oë"}}"#));
         // UTF-16 order: a character outside the first plane (two code units, from D800) sorts before U+FF5E.
         assert!(matches(&columns, &[Value::String("👋".into())], r#"{"s":{"lt":"～"}}"#));
+    }
+
+    #[test]
+    fn icontains_uses_simple_case_folding() {
+        // The table is made with the nocase table, so both fold at one Unicode version.
+        assert_eq!(crate::case_fold::VERSION, crate::unicode_tables::VERSION);
+        // Simple folding maps one code point to one: İ (no C/S fold) keeps itself, ẞ -> ß, K (Kelvin) -> k,
+        // Σ/ς/σ all fold to σ, fullwidth Ａ -> ａ (not ASCII a), and accents are kept (é stays é).
+        assert_eq!(crate::case_fold::fold_str("İ ẞ \u{212A} Σς σ Ａ café"), "İ ß k σσ σ ａ café");
+
+        let columns = [column("s", Type::String)];
+        let matches_s = |value: &str, filter: &str| matches(&columns, &[Value::String(value.into())], filter);
+        // Greek sigma: every form matches every form.
+        for value in ["Σίσυφος", "σίσυφος", "ΟΔΥΣΣΕΥΣ"] {
+            for needle in ["σ", "Σ", "ς"] {
+                assert!(matches_s(value, &format!(r#"{{"s":{{"icontains":"{needle}"}}}}"#)), "{value} / {needle}");
+            }
+        }
+        // Capital sharp s folds to ß, and the two match each other.
+        assert!(matches_s("STRAẞE", r#"{"s":{"icontains":"ß"}}"#));
+        assert!(matches_s("straße", r#"{"s":{"icontains":"ẞ"}}"#));
+        // İ has no simple fold, so it is not the ASCII i; it matches only itself.
+        assert!(!matches_s("İstanbul", r#"{"s":{"icontains":"i"}}"#));
+        assert!(matches_s("İstanbul", r#"{"s":{"icontains":"İ"}}"#));
+        // The Kelvin sign folds to k.
+        assert!(matches_s("1 \u{212A}", r#"{"s":{"icontains":"k"}}"#));
+        // A fullwidth capital folds to the fullwidth small letter, not to ASCII.
+        assert!(!matches_s("Ａ", r#"{"s":{"icontains":"a"}}"#));
+        assert!(matches_s("Ａ", r#"{"s":{"icontains":"ａ"}}"#));
+        // A case fold only: accents are kept, so café does not match cafe.
+        assert!(!matches_s("café", r#"{"s":{"icontains":"cafe"}}"#));
+        assert!(matches_s("café", r#"{"s":{"icontains":"CAFÉ"}}"#));
     }
 
     #[test]
