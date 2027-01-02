@@ -278,7 +278,12 @@ Notes:
   removed and `-0`, `-0.0` and so on become `0`, `0.0`. Writers MUST reject a
   scale above 255 or more than 256 significant digits.
 - **Datetimes** are UTC. Implementations MUST convert local times to UTC
-  before encoding.
+  before encoding. A `datetime` represents an instant in the proleptic
+  Gregorian years 1 to 9999 inclusive — from `0001-01-01T00:00:00.000Z` to
+  `9999-12-31T23:59:59.999Z`. In the millisecond unit of format 1.0 that is
+  −62135596800000 to 253402300799999. A writer MUST refuse a value outside this
+  range, and a reader MUST refuse a file whose decoded `datetime` falls outside
+  it (a format error).
 - **`json`** values MUST NOT be the JSON literal `null`, which is a null cell.
 - **Lists and objects** need the reader feature `nested-columns` (12). Their
   items and fields have any type, lists and objects included, at most 64
@@ -2354,9 +2359,8 @@ Reading, in full:
     to 12 and the day one that the month has in that year; the hour is 00
     to 23, the minute and the second 00 to 59, and an offset at most 23:59.
     A time with no `Z` and no offset is an error: what it means would
-    depend on the reader's time zone. The year has four digits: a datetime
-    before the year 0000 or after 9999, which the format holds and a writer
-    writes with a sign and six digits, is not read from CSV.
+    depend on the reader's time zone. The year has four digits (0001 to 9999);
+    the format does not hold a datetime outside that range (5.1).
   - `binary`: Base64 [RFC4648], in the alphabet of its section 4 or of its
     section 5, with its padding or with none. Padding that is not the
     text's own, a character of neither alphabet (white space is one) and a
