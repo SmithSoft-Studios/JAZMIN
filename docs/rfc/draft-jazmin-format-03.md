@@ -2273,6 +2273,16 @@ order mark of UTF-8 before everything else is passed over. Bytes that have
 another fault as well (an object that is not ended, say) are an error for
 either; which of the two a reader names is not fixed here.
 
+**Surrogate escapes.** Within a JSON string, a `\u` escape for a surrogate
+code point (U+D800–U+DFFF) is valid only as a high surrogate (U+D800–U+DBFF)
+immediately followed by the escape of a low surrogate (U+DC00–U+DFFF), together
+one character. A reader MUST refuse an unpaired surrogate — a high surrogate not
+so followed, or a low surrogate not so preceded — as a format error. It MUST
+NOT keep it as an unpaired code unit nor read it as U+FFFD or any other
+character, for the reason raw non-UTF-8 bytes are refused above: a lone
+surrogate denotes no character, and silently keeping or replacing it would store
+other text than the input holds.
+
 ### 10.2. CSV
 
 Follows [RFC4180]; the first record is the header. An **unquoted empty field
